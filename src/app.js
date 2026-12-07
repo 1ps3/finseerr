@@ -1913,14 +1913,126 @@ async function startMovieBracket() {
     scope: state.finder.scope,
     count: 8,
   });
+
+  // Pad to nearest power of 2 (typically 8) so the visual tree always aligns cleanly
+  const size = contenders.length <= 2 ? 2 : contenders.length <= 4 ? 4 : 8;
+  const r0 = Array.from({ length: size }, (_, i) => contenders[i] || null);
+  const rounds = [r0];
+  let n = size;
+  while (n > 1) {
+    n = Math.ceil(n / 2);
+    rounds.push(Array(n).fill(null));
+  }
+
   state.finder.bracket = {
-    round: contenders,
-    nextRound: [],
+    rounds,
+    currentRound: 0,
     pairIndex: 0,
-    roundNumber: 1,
     champion: null,
   };
   renderBracketStage();
+}
+
+function bracketItemKey(m) {
+  if (!m) return "";
+  return `${m.jellyfinMediaId || ""}:${m.tmdbId || ""}:${m.title || ""}`;
+}
+
+function renderBracketTreeHtml(br) {
+  if (!br || !Array.isArray(br.rounds) || br.rounds.length === 0) return "";
+  const totalRounds = br.rounds.length;
+  const roundName = (rIdx) => {
+    const slots = br.rounds[rIdx].length;
+    if (slots === 1) return "CHAMPION";
+    if (slots === 2) return "FINALS";
+    if (slots === 4) return "SEMIFINALS";
+    return "QUARTERFINALS";
+  };
+
+  const renderSlot = (movie, rIdx, sIdx) => {
+    const isChampRound = rIdx === totalRounds - 1;
+    const matchIdx = Math.floor(sIdx / 2);
+    const isActive = !br.champion && rIdx === br.currentRound && matchIdx === br.pairIndex;
+    const nextWinner = !isChampRound ? br.rounds[rIdx + 1]?.[matchIdx] : null;
+    const isWinner = Boolean(movie && nextWinner && bracketItemKey(movie) === bracketItemKey(nextWinner));
+    const isEliminated = Boolean(movie && nextWinner && !isWinner);
+
+    const cls = [
+      "fs-btree-slot",
+      isChampRound ? "is-champ-slot" : "",
+      !movie ? "is-tbd" : "",
+      isActive ? "is-active" : "",
+      isWinner ? "is-winner" : "",
+      isEliminated ? "is-eliminated" : "",
+      isChampRound && movie ? "is-crowned" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    if (!movie) {
+      return `
+        <div class="${cls}">
+          <span class="fs-btree-seed">${isChampRound ? "🏆" : sIdx + 1}</span>
+          <span class="fs-btree-name">${isChampRound ? "Champion TBD" : "TBD"}</span>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="${cls}" title="${esc(movie.title)}${movie.year ? ` (${esc(movie.year)})` : ""}">
+        <div class="fs-btree-thumb">
+          ${movie.posterUrl ? `<img src="${esc(movie.posterUrl)}" alt="" />` : `<span>${esc((movie.title || "?").slice(0, 1))}</span>`}
+        </div>
+        <div class="fs-btree-text">
+          <span class="fs-btree-name">${esc(movie.title)}</span>
+          ${movie.year ? `<span class="fs-btree-year">${esc(movie.year)}</span>` : ""}
+        </div>
+        ${isChampRound ? `<span class="fs-btree-crown">🏆</span>` : isWinner ? `<span class="fs-btree-check">✓</span>` : ""}
+      </div>
+    `;
+  };
+
+  const colsHtml = br.rounds
+    .map((slots, rIdx) => {
+      const isChampRound = rIdx === totalRounds - 1;
+      let bodyHtml = "";
+      if (isChampRound) {
+        bodyHtml = `<div class="fs-btree-match is-champ-match">${renderSlot(slots[0], rIdx, 0)}</div>`;
+      } else {
+        const pairCount = Math.ceil(slots.length / 2);
+        const matches = [];
+        for (let m = 0; m < pairCount; m++) {
+          const isMatchActive = !br.champion && rIdx === br.currentRound && m === br.pairIndex;
+          const isMatchDone = Boolean(br.rounds[rIdx + 1]?.[m]);
+          matches.push(`
+            <div class="fs-btree-match${isMatchActive ? " is-active-match" : ""}${isMatchDone ? " is-done-match" : ""}">
+              ${renderSlot(slots[m * 2], rIdx, m * 2)}
+              ${renderSlot(slots[m * 2 + 1], rIdx, m * 2 + 1)}
+            </div>
+          `);
+        }
+        bodyHtml = matches.join("");
+      }
+      return `
+        <div class="fs-btree-col${isChampRound ? " is-champ-col" : ""}" data-round="${rIdx}">
+          <div class="fs-btree-col-head">${roundName(rIdx)}</div>
+          <div class="fs-btree-col-body">${bodyHtml}</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="fs-btree-wrap">
+      <div class="fs-btree-header">
+        <span class="ui-field-label">Tournament Bracket</span>
+        <span class="ui-subtag">${br.champion ? "COMPLETE" : `${roundName(br.currentRound)} IN PROGRESS`}</span>
+      </div>
+      <div class="fs-btree-grid" style="--btree-cols: ${totalRounds};">
+        ${colsHtml}
+      </div>
+    </div>
+  `;
 }
 
 function renderBracketStage() {
@@ -1938,6 +2050,7 @@ function renderBracketStage() {
           <button type="button" class="ui-btn" id="btnBracketRematch">New 8-Movie Bracket</button>
         </div>
         <div id="bracketChampionCard"></div>
+        ${renderBracketTreeHtml(br)}
       </div>
     `;
     host.querySelector("#btnBracketRematch")?.addEventListener("click", (e) =>
@@ -1955,19 +2068,25 @@ function renderBracketStage() {
     return;
   }
 
-  const totalPairs = Math.ceil(br.round.length / 2);
+  const curRoundSlots = br.rounds[br.currentRound];
+  const totalPairs = Math.ceil(curRoundSlots.length / 2);
   const roundLabel =
-    br.round.length > 4
+    curRoundSlots.length > 4
       ? "QUARTERFINALS"
-      : br.round.length > 2
+      : curRoundSlots.length > 2
       ? "SEMIFINALS"
       : "CHAMPIONSHIP FINAL";
-  const a = br.round[br.pairIndex * 2];
-  const b = br.round[br.pairIndex * 2 + 1];
+  const a = curRoundSlots[br.pairIndex * 2];
+  const b = curRoundSlots[br.pairIndex * 2 + 1];
 
-  // Odd bye automatically advances
+  // Auto-advance bye if one side is empty
   if (a && !b) {
-    br.nextRound.push(a);
+    br.rounds[br.currentRound + 1][br.pairIndex] = a;
+    advanceBracketPointer();
+    return;
+  }
+  if (!a && b) {
+    br.rounds[br.currentRound + 1][br.pairIndex] = b;
     advanceBracketPointer();
     return;
   }
@@ -2000,6 +2119,7 @@ function renderBracketStage() {
         <div class="fs-bracket-vs-badge">VS</div>
         ${makeCardHtml(b, 1)}
       </div>
+      ${renderBracketTreeHtml(br)}
     </div>
   `;
 
@@ -2007,7 +2127,7 @@ function renderBracketStage() {
     const pick = Number(btn.dataset.pick) === 0 ? a : b;
     attachResilientImage(btn.querySelector("img"), pick.title);
     btn.addEventListener("click", () => {
-      br.nextRound.push(pick);
+      br.rounds[br.currentRound + 1][br.pairIndex] = pick;
       advanceBracketPointer();
     });
   });
@@ -2016,15 +2136,13 @@ function renderBracketStage() {
 function advanceBracketPointer() {
   const br = state.finder.bracket;
   if (!br) return;
+  const curRoundSlots = br.rounds[br.currentRound];
   br.pairIndex++;
-  if (br.pairIndex * 2 >= br.round.length) {
-    if (br.nextRound.length === 1) {
-      br.champion = br.nextRound[0];
-    } else {
-      br.round = br.nextRound;
-      br.nextRound = [];
-      br.pairIndex = 0;
-      br.roundNumber++;
+  if (br.pairIndex * 2 >= curRoundSlots.length) {
+    br.currentRound++;
+    br.pairIndex = 0;
+    if (br.currentRound >= br.rounds.length - 1) {
+      br.champion = br.rounds[br.rounds.length - 1][0] || null;
     }
   }
   renderBracketStage();
@@ -2054,17 +2172,7 @@ async function launchTimeMachineReel(year) {
   state.preshow.featureTitle = `${targetYear} Time Machine Reel`;
   state.preshow.featureMeta = null;
   state.preshow.savedFeatureItem = state.selectedItem ? { ...state.selectedItem } : null;
-  // Fetch movie trivia facts in background for Pre-Show Trivia Slides & Ice Cream Break!
   state.currentTriviaFacts = [];
-  if (tmdbId && state.seerrConnected) {
-    invoke("seerr_media_detail", { mediaType: "movie", tmdbId })
-      .then((sd) => {
-        if (Array.isArray(sd?.triviaFacts) && sd.triviaFacts.length > 0) {
-          state.currentTriviaFacts = sd.triviaFacts;
-        }
-      })
-      .catch(() => {});
-  }
 
   state.preshow.queue = [];
   state.preshow.index = 0;
@@ -2181,6 +2289,41 @@ function mintTicketStub({
   showToast(`🎟 Ticket Stub saved for "${title}"`, "ok");
 }
 
+function hashStubSeed(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function formatTicketDate(isoDate) {
+  if (!isoDate) return "TONIGHT";
+  const parts = String(isoDate).split("-");
+  if (parts.length !== 3) return String(isoDate).toUpperCase();
+  const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+  const mIdx = Math.max(0, Math.min(11, Number(parts[1]) - 1));
+  return `${months[mIdx]} ${parts[2]}, ${parts[0]}`;
+}
+
+function buildStubBarcodeSvg(seed) {
+  // Deterministic crisp 1D cinema ticket barcode SVG
+  let x = 0;
+  const rects = [];
+  let s = seed || 1337;
+  while (x < 68) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    const barW = (s % 3) + 1;
+    const gapW = ((s >>> 4) % 2) + 1;
+    if (x + barW <= 68) {
+      rects.push(`<rect x="${x}" y="0" width="${barW}" height="18" rx="0.3" />`);
+    }
+    x += barW + gapW;
+  }
+  return `<svg class="fs-stub-barcode-svg" viewBox="0 0 68 18" preserveAspectRatio="none" aria-hidden="true">${rects.join("")}</svg>`;
+}
+
 function renderTicketStubs() {
   const grid = document.getElementById("finderStubsGrid");
   const countEl = document.getElementById("finderStubsCount");
@@ -2195,7 +2338,14 @@ function renderTicketStubs() {
 
   grid.innerHTML = "";
   const frag = document.createDocumentFragment();
+  const rows = "ABCDEFGHJKLM";
   for (const stub of list) {
+    const seed = hashStubSeed(stub.id || stub.title || "finseerr");
+    const rowLetter = rows[seed % rows.length];
+    const seatNum = String((seed % 18) + 1).padStart(2, "0");
+    const screenNum = String(stub.screenNumber || ((seed % 12) + 1)).padStart(2, "0");
+    const serial = String(100000 + (seed % 899999));
+
     const card = document.createElement("div");
     card.className = "fs-stub-card";
     if (stub.accentColor) card.style.setProperty("--stub-accent", stub.accentColor);
@@ -2205,18 +2355,41 @@ function renderTicketStubs() {
           `<button type="button" class="fs-stub-star${(stub.userRating || 0) >= n ? " is-lit" : ""}" data-star="${n}" aria-label="Rate ${n} stars">★</button>`
       )
       .join("");
+
     card.innerHTML = `
-      <div class="fs-stub-poster">
-        ${stub.posterUrl ? `<img src="${esc(stub.posterUrl)}" alt="${esc(stub.title)}" />` : `<div class="fs-poster-fallback">${esc(stub.title)}</div>`}
-      </div>
-      <div class="fs-stub-body">
-        <div class="fs-stub-kicker">
-          <span>ADMIT ONE · SCREEN ${stub.screenNumber || 1}</span>
-          <button type="button" class="fs-search-clear" data-role="del-stub" style="position: static;" title="Delete stub">✕</button>
+      <div class="fs-stub-main">
+        <div class="fs-stub-ribbon">
+          <span class="fs-stub-cinema">FINSEERR CINEMA</span>
+          <span class="fs-stub-date">${esc(formatTicketDate(stub.watchedDate))}</span>
         </div>
-        <div class="fs-stub-title">${esc(stub.title)}${stub.year ? ` (${esc(stub.year)})` : ""}</div>
-        <div class="fs-stub-meta">${esc(stub.watchedDate)} · ${esc(stub.startTime)} → ${esc(stub.endTime)}${stub.runtimeMinutes ? ` · ${stub.runtimeMinutes}m` : ""}</div>
-        <div class="fs-stub-stars">${starsHtml}</div>
+        <div class="fs-stub-content">
+          <div class="fs-stub-poster">
+            ${stub.posterUrl ? `<img src="${esc(stub.posterUrl)}" alt="${esc(stub.title)}" />` : `<div class="fs-poster-fallback">${esc(stub.title)}</div>`}
+          </div>
+          <div class="fs-stub-details">
+            <div class="fs-stub-title" title="${esc(stub.title)}">${esc(stub.title)}</div>
+            <div class="fs-stub-subline">
+              ${stub.year ? `<span>${esc(stub.year)}</span>` : ""}
+              ${stub.runtimeMinutes ? `<span>${stub.runtimeMinutes} MIN</span>` : ""}
+              <span>${esc(stub.startTime)}</span>
+            </div>
+            <div class="fs-stub-seat-strip">
+              <div class="fs-stub-seat-cell"><span>AUDITORIUM</span><strong>${screenNum}</strong></div>
+              <div class="fs-stub-seat-cell"><span>ROW</span><strong>${rowLetter}</strong></div>
+              <div class="fs-stub-seat-cell"><span>SEAT</span><strong>${seatNum}</strong></div>
+            </div>
+            <div class="fs-stub-stars">${starsHtml}</div>
+          </div>
+        </div>
+      </div>
+      <div class="fs-stub-tear">
+        <button type="button" class="fs-stub-del" data-role="del-stub" title="Remove ticket stub" aria-label="Remove ticket stub">✕</button>
+        <div class="fs-stub-admit">ADMIT ONE</div>
+        <div class="fs-stub-tear-seat">SCR ${screenNum} · ${rowLetter}${seatNum}</div>
+        <div class="fs-stub-barcode-wrap">
+          ${buildStubBarcodeSvg(seed)}
+          <span class="fs-stub-serial">№ ${serial}</span>
+        </div>
       </div>
     `;
     attachResilientImage(card.querySelector("img"), stub.title);

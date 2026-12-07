@@ -2364,35 +2364,313 @@ html.is-compact-mode body {
   overflow: hidden;
 }
 
-/* Retro-Modern Perforated Cinema Ticket Stubs */
+/* Visual 8-Movie Tournament Bracket Tree */
+.fs-btree-wrap {
+  margin-top: 4px;
+  padding: 12px 14px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-x: auto;
+}
+
+.fs-btree-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fs-btree-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--btree-cols, 4), minmax(140px, 1fr));
+  gap: 20px;
+  align-items: stretch;
+  min-width: 620px;
+}
+
+.fs-btree-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fs-btree-col-head {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  text-align: center;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.fs-btree-col.is-champ-col .fs-btree-col-head {
+  color: #fde68a;
+}
+
+.fs-btree-col-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-around;
+  gap: 10px;
+}
+
+.fs-btree-match {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.02));
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+
+.fs-btree-match.is-active-match {
+  border-color: rgba(192, 132, 252, 0.72);
+  background: rgba(168, 85, 247, 0.1);
+  box-shadow: 0 0 0 1px rgba(192, 132, 252, 0.28), 0 8px 20px -12px rgba(168, 85, 247, 0.65);
+}
+
+/* Right horizontal connector from each matchup toward the next round */
+.fs-btree-col:not(.is-champ-col) .fs-btree-match::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -21px;
+  width: 20px;
+  height: 1.5px;
+  background: rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+}
+
+.fs-btree-col:not(.is-champ-col) .fs-btree-match.is-done-match::after {
+  background: rgba(192, 132, 252, 0.52);
+}
+
+.fs-btree-col:not(.is-champ-col) .fs-btree-match.is-active-match::after {
+  background: rgba(192, 132, 252, 0.75);
+}
+
+.fs-btree-match.is-champ-match {
+  border-color: rgba(251, 191, 36, 0.35);
+  background: linear-gradient(160deg, rgba(251, 191, 36, 0.1), rgba(168, 85, 247, 0.06));
+}
+
+.fs-btree-slot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid transparent;
+  transition: opacity 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+
+.fs-btree-slot.is-tbd {
+  min-height: 34px;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.fs-btree-slot.is-active {
+  background: rgba(168, 85, 247, 0.14);
+  border-color: rgba(192, 132, 252, 0.38);
+}
+
+.fs-btree-slot.is-winner {
+  background: rgba(74, 222, 128, 0.1);
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+.fs-btree-slot.is-eliminated {
+  opacity: 0.42;
+}
+
+.fs-btree-slot.is-eliminated .fs-btree-name {
+  text-decoration: line-through;
+}
+
+.fs-btree-slot.is-crowned {
+  padding: 7px 8px;
+  background: rgba(251, 191, 36, 0.14);
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
+.fs-btree-thumb {
+  width: 20px;
+  height: 30px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.45);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+.fs-btree-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fs-btree-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.fs-btree-name {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fs-btree-slot.is-tbd .fs-btree-name {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.fs-btree-year {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+.fs-btree-seed {
+  width: 18px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.fs-btree-check {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  color: #4ade80;
+  flex-shrink: 0;
+}
+
+.fs-btree-crown {
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+/* Realistic Physical Perforated Cinema Ticket Stubs */
 .fs-stubs-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 14px;
 }
 
 .fs-stub-card {
   --stub-accent: #c084fc;
+  --stub-tear-w: 88px;
   position: relative;
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr);
-  gap: 12px;
-  padding: 11px 12px;
-  border-radius: 11px;
-  border: 1px solid color-mix(in srgb, var(--stub-accent) 36%, var(--border));
+  grid-template-columns: minmax(0, 1fr) var(--stub-tear-w);
+  border-radius: 10px;
   background:
-    radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--stub-accent) 14%, transparent) 0%, transparent 72%),
-    var(--bg-elevated, rgba(255, 255, 255, 0.025));
+    radial-gradient(110% 90% at 0% 0%, color-mix(in srgb, var(--stub-accent) 16%, transparent) 0%, transparent 65%),
+    linear-gradient(145deg, color-mix(in srgb, var(--bg-elevated, #1a1b20) 92%, #f5e6c8 8%), var(--bg-elevated, #16171b));
+  border: 1px solid color-mix(in srgb, var(--stub-accent) 34%, var(--border, rgba(255, 255, 255, 0.14)));
+  box-shadow: 0 10px 22px -14px rgba(0, 0, 0, 0.75);
   overflow: hidden;
+  /* True transparent semicircular ticket punch-outs along the tear seam + left/right ticket notches */
+  -webkit-mask-image:
+    radial-gradient(circle 8px at calc(100% - var(--stub-tear-w)) 0%, transparent 7.5px, #000 8px),
+    radial-gradient(circle 8px at calc(100% - var(--stub-tear-w)) 100%, transparent 7.5px, #000 8px),
+    radial-gradient(circle 5.5px at 0% 50%, transparent 5px, #000 5.5px),
+    radial-gradient(circle 5.5px at 100% 50%, transparent 5px, #000 5.5px);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(circle 8px at calc(100% - var(--stub-tear-w)) 0%, transparent 7.5px, #000 8px),
+    radial-gradient(circle 8px at calc(100% - var(--stub-tear-w)) 100%, transparent 7.5px, #000 8px),
+    radial-gradient(circle 5.5px at 0% 50%, transparent 5px, #000 5.5px),
+    radial-gradient(circle 5.5px at 100% 50%, transparent 5px, #000 5.5px);
+  mask-composite: intersect;
+  transition: transform 150ms ease, border-color 150ms ease;
+}
+
+.fs-stub-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--stub-accent) 62%, rgba(255, 255, 255, 0.25));
+}
+
+.fs-stub-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fs-stub-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 12px 5px 14px;
+  background: color-mix(in srgb, var(--stub-accent) 24%, rgba(0, 0, 0, 0.25));
+  border-bottom: 1px solid color-mix(in srgb, var(--stub-accent) 32%, rgba(255, 255, 255, 0.08));
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+}
+
+.fs-stub-cinema {
+  color: color-mix(in srgb, var(--stub-accent) 70%, #ffffff);
+}
+
+.fs-stub-date {
+  color: var(--text-secondary);
+}
+
+.fs-stub-content {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 11px;
+  padding: 10px 12px 10px 14px;
+  align-items: center;
 }
 
 .fs-stub-poster {
-  width: 62px;
+  width: 56px;
   aspect-ratio: 2 / 3;
-  border-radius: 6px;
+  border-radius: 5px;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45);
 }
 
 .fs-stub-poster img {
@@ -2402,49 +2680,76 @@ html.is-compact-mode body {
   display: block;
 }
 
-.fs-stub-body {
+.fs-stub-details {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  border-left: 1px dashed rgba(255, 255, 255, 0.14);
-  padding-left: 11px;
-}
-
-.fs-stub-kicker {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-  color: color-mix(in srgb, var(--stub-accent) 78%, #ffffff);
+  gap: 5px;
 }
 
 .fs-stub-title {
   font-family: var(--font-display);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.fs-stub-meta {
+.fs-stub-subline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 9px;
   color: var(--text-muted);
+}
+
+.fs-stub-subline span + span::before {
+  content: "·";
+  margin-right: 6px;
+  opacity: 0.6;
+}
+
+.fs-stub-seat-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 1px;
+}
+
+.fs-stub-seat-cell {
+  display: flex;
+  flex-direction: column;
+  padding: 3px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.fs-stub-seat-cell span {
+  font-family: var(--font-mono);
+  font-size: 7px;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.fs-stub-seat-cell strong {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+  line-height: 1.15;
 }
 
 .fs-stub-stars {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .fs-stub-star {
@@ -2465,4 +2770,82 @@ html.is-compact-mode body {
 .fs-stub-star:hover {
   transform: scale(1.18);
   color: #fde68a;
+}
+
+/* Right Perforated Tear-Off Stub */
+.fs-stub-tear {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 9px 10px 10px;
+  border-left: 2px dashed rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.22);
+  text-align: center;
+}
+
+.fs-stub-del {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.fs-stub-card:hover .fs-stub-del {
+  opacity: 0.9;
+}
+
+.fs-stub-del:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.fs-stub-admit {
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: color-mix(in srgb, var(--stub-accent) 78%, #ffffff);
+}
+
+.fs-stub-tear-seat {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.4px;
+}
+
+.fs-stub-barcode-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.fs-stub-barcode-svg {
+  width: 100%;
+  height: 20px;
+  fill: var(--text-primary);
+  opacity: 0.78;
+}
+
+.fs-stub-serial {
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  letter-spacing: 0.7px;
+  color: var(--text-muted);
 }
