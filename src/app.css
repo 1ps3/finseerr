@@ -1,0 +1,1440 @@
+/* FinSeerr App-Specific Layout & Cinema Player Styles (additive on top of studio-theme.css) */
+
+[hidden] {
+  display: none !important;
+}
+
+/* Smooth GPU interpolation for reactive poster-driven card radial glows */
+@property --card-glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+@property --card-accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #9ca3af;
+}
+
+:root:not([data-theme="liquidglass"]) .fs-reactive-card {
+  --card-glow: rgba(148, 163, 184, 0.35);
+  --card-accent: var(--text-secondary);
+  --card-glow-height: 118px;
+  --card-glow-strength: 19%;
+  --card-glow-mid: 6.5%;
+  transition:
+    --card-glow 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    --card-accent 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ============================================================================
+   1. Viewport-Locked Cards with Internal Scrolling (Flush with .ui-dock)
+   ============================================================================ */
+.ui-body {
+  overflow: hidden;
+}
+
+.ui-workspace {
+  height: 100%;
+  min-height: 0;
+}
+
+.ui-workspace.is-locked-pane {
+  overflow: hidden;
+}
+
+.ui-dock {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.ui-stack.fs-fill-pane {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ui-stack.fs-fill-pane > .ui-card {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ui-stack.fs-fill-pane > .ui-card > .ui-card-head {
+  flex-shrink: 0;
+  margin-bottom: 12px;
+}
+
+.fs-card-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+  padding-bottom: 4px;
+}
+
+/* ============================================================================
+   2. Clean Inline Studio Search Capsule (Matches 26px topbar/button matrix)
+   ============================================================================ */
+.fs-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fs-search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 220px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--bg-input, rgba(0, 0, 0, 0.26));
+  padding: 0 24px 0 26px;
+  transition: border-color 140ms ease, background-color 140ms ease, width 160ms ease;
+}
+
+.fs-search-box:focus-within {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.28));
+  width: 256px;
+}
+
+.fs-search-ico {
+  position: absolute;
+  left: 8px;
+  width: 12px;
+  height: 12px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.fs-search-input {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  padding: 0;
+}
+
+.fs-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.fs-search-clear {
+  position: absolute;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.fs-search-clear:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ============================================================================
+   3. Poster Grid & Media Cards (Reactive Glow + Mouse Spotlight + 3D Tilt)
+   ============================================================================ */
+.fs-poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(134px, 1fr));
+  gap: 13px;
+  padding: 6px 6px 14px;
+}
+
+.fs-media-card {
+  --poster-glow: rgba(148, 163, 184, 0.45);
+  --mx: 50%;
+  --my: 50%;
+  --rx: 0deg;
+  --ry: 0deg;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.02));
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  overflow: hidden;
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease,
+    background-color 200ms ease,
+    box-shadow 240ms ease;
+}
+
+/* Mouse-following poster-colored radial spotlight across the card */
+:root:not([data-theme="liquidglass"]) .fs-media-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    175px circle at var(--mx, 50%) var(--my, 50%),
+    color-mix(in srgb, var(--poster-glow) 32%, transparent) 0%,
+    color-mix(in srgb, var(--poster-glow) 11%, transparent) 44%,
+    transparent 76%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+  z-index: 0;
+}
+
+:root:not([data-theme="liquidglass"]) .fs-media-card.is-tilting {
+  transform: perspective(760px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-3px) scale(1.022);
+  transition:
+    transform 75ms ease-out,
+    border-color 180ms ease,
+    background-color 180ms ease,
+    box-shadow 200ms ease;
+}
+
+:root:not([data-theme="liquidglass"]) .fs-media-card:hover {
+  border-color: color-mix(in srgb, var(--poster-glow) 60%, rgba(255, 255, 255, 0.24));
+  background: var(--bg-hover, rgba(255, 255, 255, 0.045));
+  box-shadow:
+    0 14px 28px -10px rgba(0, 0, 0, 0.7),
+    0 0 26px -6px color-mix(in srgb, var(--poster-glow) 48%, transparent);
+  z-index: 2;
+}
+
+:root:not([data-theme="liquidglass"]) .fs-media-card:hover::before {
+  opacity: 1;
+}
+
+:root[data-theme="liquidglass"] .fs-media-card:hover {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.22));
+  background: var(--bg-hover, rgba(255, 255, 255, 0.05));
+}
+
+:root:not([data-theme="liquidglass"]) .fs-media-card:active {
+  transform: perspective(760px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) scale(0.985);
+}
+
+.fs-media-card.is-selected {
+  border-color: color-mix(in srgb, var(--poster-glow) 82%, #ffffff);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--poster-glow) 75%, #ffffff),
+    0 0 22px -5px color-mix(in srgb, var(--poster-glow) 52%, transparent);
+}
+
+.fs-poster-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: 7px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.32);
+  z-index: 1;
+}
+
+/* Specular light sheen over the poster that shifts with mouse tilt */
+:root:not([data-theme="liquidglass"]) .fs-poster-box::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    145px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 255, 255, 0.22) 0%,
+    color-mix(in srgb, var(--poster-glow) 16%, transparent) 40%,
+    transparent 74%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+:root:not([data-theme="liquidglass"]) .fs-media-card:hover .fs-poster-box::after {
+  opacity: 1;
+}
+
+.fs-media-title,
+.fs-media-meta {
+  position: relative;
+  z-index: 1;
+}
+
+.fs-poster-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fs-poster-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.fs-badge-row {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.fs-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  background: rgba(12, 14, 18, 0.84);
+  color: #f4f5f7;
+  backdrop-filter: blur(6px);
+}
+
+.fs-badge.is-available {
+  background: rgba(16, 185, 129, 0.92);
+  color: #062118;
+}
+
+.fs-badge.is-processing {
+  background: rgba(59, 130, 246, 0.92);
+  color: #ffffff;
+}
+
+.fs-badge.is-pending {
+  background: rgba(245, 158, 11, 0.92);
+  color: #1f1402;
+}
+
+.fs-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.fs-progress-fill {
+  height: 100%;
+  background: var(--accent, #22c55e);
+}
+
+.fs-media-title {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fs-media-meta {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Request List Rows */
+.fs-req-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fs-req-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.02));
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.fs-req-row:hover {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.2));
+  background: var(--bg-hover, rgba(255, 255, 255, 0.05));
+}
+
+.fs-req-thumb {
+  width: 44px;
+  height: 64px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.35);
+  flex-shrink: 0;
+}
+
+.fs-req-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fs-req-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fs-req-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+   4. Right-Hand Dock Inspector (flat .ui-dock-section, zero .ui-subcard)
+   ============================================================================ */
+.fs-inspector-hero {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.fs-inspector-poster {
+  width: 68px;
+  height: 102px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.3);
+  flex-shrink: 0;
+  transition: box-shadow 320ms ease;
+}
+
+.fs-inspector-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fs-inspector-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fs-inspector-title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.fs-inspector-overview {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fs-inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.fs-dock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fs-dock-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06));
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  color: inherit;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.fs-dock-item:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.05));
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
+}
+
+.fs-dock-item-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.fs-dock-item-title {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fs-dock-item-sub {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ============================================================================
+   5. Modern In-Video Cinema Player (YouTube / Netflix / Jellyfin Web Style)
+   ============================================================================ */
+#playerCard {
+  padding: 0 !important;
+  background: #040507 !important;
+  overflow: hidden;
+}
+
+.fs-player-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #000000;
+  user-select: none;
+}
+
+.fs-player-stage.is-idle-cursor {
+  cursor: none;
+}
+
+.fs-player-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: #000000;
+}
+
+/* Deterministic pure-CSS Play <-> Pause SVG toggle (never relies on SVGElement.hidden) */
+.fs-player-stage.is-playing .fs-ico-play {
+  display: none !important;
+}
+
+.fs-player-stage:not(.is-playing) .fs-ico-pause {
+  display: none !important;
+}
+
+.fs-player-stage:fullscreen {
+  border: 0;
+  border-radius: 0;
+}
+
+.fs-player-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  text-align: center;
+  background: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.05), rgba(4, 5, 7, 0.92));
+  z-index: 4;
+}
+
+/* Top In-Video Bar */
+.fs-video-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 26px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.82) 0%, rgba(0, 0, 0, 0.35) 58%, rgba(0, 0, 0, 0) 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+  z-index: 8;
+}
+
+.fs-video-title-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fs-video-title {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+}
+
+.fs-video-sub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fs-video-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Centered Play / Pause / Skip Overlay */
+.fs-center-controls {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+  z-index: 6;
+  background: radial-gradient(circle at center, rgba(0, 0, 0, 0.34) 0%, rgba(0, 0, 0, 0) 58%);
+}
+
+.fs-center-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(14, 16, 22, 0.72);
+  color: #ffffff;
+  backdrop-filter: blur(10px);
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.fs-center-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.5);
+  transform: scale(1.06);
+}
+
+.fs-center-btn:active {
+  transform: scale(0.95);
+}
+
+.fs-center-btn--play {
+  width: 62px;
+  height: 62px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #0b0d12;
+  border-color: #ffffff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+}
+
+.fs-center-btn--play:hover {
+  background: #ffffff;
+  color: #0b0d12;
+}
+
+.fs-center-btn--skip {
+  width: 42px;
+  height: 42px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+/* Closed Captions / Subtitles Overlay */
+.fs-caption-layer {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  bottom: 26px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 7;
+  transition: bottom 180ms ease;
+}
+
+.fs-player-stage.is-controls-visible .fs-caption-layer {
+  bottom: 78px;
+}
+
+.fs-caption-text {
+  max-width: 82%;
+  padding: 5px 12px;
+  border-radius: 6px;
+  background: rgba(8, 10, 14, 0.78);
+  color: #ffffff;
+  font-family: var(--font-ui);
+  font-size: clamp(13px, 2vw, 20px);
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: center;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+  white-space: pre-line;
+  backdrop-filter: blur(4px);
+}
+
+/* Bottom In-Video Scrubber & Controls Bar */
+.fs-video-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 28px 16px 12px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.52) 60%, rgba(0, 0, 0, 0) 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+  z-index: 8;
+}
+
+/* Reveal overlays whenever controls are active or paused */
+.fs-player-stage.has-media.is-controls-visible .fs-video-top,
+.fs-player-stage.has-media.is-controls-visible .fs-center-controls,
+.fs-player-stage.has-media.is-controls-visible .fs-video-bottom,
+.fs-player-stage.has-media.is-paused .fs-video-top,
+.fs-player-stage.has-media.is-paused .fs-center-controls,
+.fs-player-stage.has-media.is-paused .fs-video-bottom {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.fs-player-stage.has-media.is-controls-visible .fs-center-controls,
+.fs-player-stage.has-media.is-paused .fs-center-controls {
+  pointer-events: none;
+}
+
+/* Custom Cinema Timeline Scrubber */
+.fs-timeline {
+  position: relative;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.fs-timeline-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: visible;
+  transition: height 120ms ease;
+}
+
+.fs-timeline:hover .fs-timeline-track {
+  height: 6px;
+}
+
+.fs-timeline-buffer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+
+.fs-timeline-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  border-radius: 999px;
+  background: #ffffff;
+  pointer-events: none;
+}
+
+.fs-timeline-thumb {
+  position: absolute;
+  top: 50%;
+  left: 0%;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+  transform: translate(-50%, -50%) scale(0);
+  transition: transform 120ms ease;
+  pointer-events: none;
+}
+
+.fs-timeline:hover .fs-timeline-thumb,
+.fs-timeline.is-dragging .fs-timeline-thumb {
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.fs-timeline-tooltip {
+  position: absolute;
+  bottom: 22px;
+  transform: translateX(-50%);
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: rgba(12, 14, 18, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* Bottom Control Buttons Row */
+.fs-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fs-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fs-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.fs-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.fs-icon-btn.is-active {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: #ffffff;
+}
+
+.fs-icon-btn.has-cc-on::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: #22c55e;
+}
+
+.fs-time-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.88);
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fs-vol-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fs-vol-inline .ui-slider {
+  width: 72px;
+}
+
+/* In-Player Popover Menus (CC Subtitles & Gear Quality/Audio/Speed) */
+.fs-player-popover {
+  position: absolute;
+  right: 16px;
+  bottom: 58px;
+  width: 248px;
+  max-height: min(320px, calc(100% - 110px));
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 11px;
+  background: rgba(14, 16, 22, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(16px);
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fs-pop-heading {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.5);
+  padding: 4px 8px 2px;
+}
+
+.fs-pop-sep {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.1);
+  margin: 4px 0;
+  border: 0;
+}
+
+.fs-pop-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.88);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 110ms ease;
+}
+
+.fs-pop-opt:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.fs-pop-opt.is-selected {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.fs-pop-check {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #22c55e;
+}
+
+/* ============================================================================
+   6. COMPACT MODE — Pure Floating Rounded Mini Player
+   ============================================================================ */
+html.is-compact-mode,
+html.is-compact-mode body {
+  background: transparent !important;
+  overflow: hidden !important;
+}
+
+.fs-compact-only {
+  display: none !important;
+}
+
+.ui-shell.mode-compact .fs-compact-only {
+  display: inline-flex !important;
+}
+
+.ui-shell.mode-compact {
+  padding: 0 !important;
+  overflow: hidden !important;
+  background: #040507 !important;
+  border-radius: var(--radius-window, 14px) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: none !important;
+}
+
+.ui-shell.mode-compact > .ui-topbar,
+.ui-shell.mode-compact .ui-dock,
+.ui-shell.mode-compact [data-pane]:not([data-pane="player"]),
+.ui-shell.mode-compact .fs-full-only {
+  display: none !important;
+}
+
+.ui-shell.mode-compact > .ui-body {
+  padding: 0 !important;
+  gap: 0 !important;
+  height: 100%;
+}
+
+.ui-shell.mode-compact .ui-workspace {
+  padding: 0 !important;
+  overflow: hidden !important;
+  height: 100%;
+}
+
+.ui-shell.mode-compact [data-pane="player"] {
+  display: flex !important;
+  height: 100%;
+  gap: 0 !important;
+}
+
+.ui-shell.mode-compact #playerCard,
+.ui-shell.mode-compact .fs-player-stage {
+  height: 100%;
+  border: 0 !important;
+  border-radius: inherit !important;
+  overflow: hidden !important;
+}
+
+.ui-shell.mode-compact .fs-video-top {
+  padding: 8px 10px 18px;
+}
+
+.ui-shell.mode-compact .fs-video-title {
+  font-size: 11.5px;
+}
+
+.ui-shell.mode-compact .fs-video-sub,
+.ui-shell.mode-compact .fs-vol-inline .ui-slider {
+  display: none;
+}
+
+.ui-shell.mode-compact .fs-video-bottom {
+  padding: 18px 10px 8px;
+  gap: 4px;
+}
+
+.ui-shell.mode-compact .fs-center-btn--play {
+  width: 48px;
+  height: 48px;
+}
+
+.ui-shell.mode-compact .fs-center-btn--skip {
+  width: 34px;
+  height: 34px;
+  font-size: 9.5px;
+}
+
+/* Settings form grid */
+.fs-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fs-empty-hint {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 20px 8px;
+  text-align: center;
+}
+
+.fs-scroll-sentinel {
+  width: 100%;
+  min-height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 0;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+/* ============================================================================
+   7. Seerr-Style Media Detail View, Cast, Episodes & Trailer Modal
+   ============================================================================ */
+.fs-detail-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 16px;
+}
+
+.fs-detail-hero {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: rgba(8, 10, 14, 0.7);
+  min-height: 230px;
+}
+
+.fs-detail-backdrop {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center 22%;
+  opacity: 0.34;
+  filter: saturate(1.1);
+}
+
+.fs-detail-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(10, 12, 16, 0.94) 0%,
+    rgba(10, 12, 16, 0.76) 52%,
+    rgba(10, 12, 16, 0.55) 100%
+  ),
+  linear-gradient(180deg, rgba(10, 12, 16, 0.15) 0%, rgba(10, 12, 16, 0.95) 100%);
+}
+
+.fs-detail-hero-inner {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  gap: 18px;
+  padding: 18px;
+  align-items: start;
+}
+
+.fs-detail-poster {
+  width: 148px;
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+}
+
+.fs-detail-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fs-detail-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fs-detail-title {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.18;
+  margin: 0;
+}
+
+.fs-detail-tagline {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-style: italic;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.fs-detail-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.fs-detail-genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.fs-genre-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.88);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.fs-detail-overview {
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: rgba(255, 255, 255, 0.86);
+  max-width: 78ch;
+}
+
+.fs-detail-credits-line {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.64);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.fs-detail-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.fs-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fs-detail-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fs-detail-sec-title {
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+
+/* Cast Grid */
+.fs-cast-rail {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 10px;
+}
+
+.fs-cast-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.02));
+}
+
+.fs-cast-photo {
+  width: 100%;
+  aspect-ratio: 1 / 1.15;
+  border-radius: 7px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.32);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.fs-cast-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fs-cast-name {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fs-cast-role {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* TV Seasons & Episodes List */
+.fs-season-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fs-ep-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.fs-ep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.02));
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.fs-ep-row:hover {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.2));
+  background: var(--bg-hover, rgba(255, 255, 255, 0.05));
+}
+
+.fs-ep-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.fs-ep-title {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.fs-ep-desc {
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Trailer Modal (mounted strictly on document.body per AI_CONTRACT Rule 5) */
+.fs-trailer-modal-card {
+  width: min(880px, 92vw);
+  max-width: 880px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--bg-card, #111318);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fs-trailer-frame-wrap {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #000000;
+}
+
+.fs-trailer-frame-wrap iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}

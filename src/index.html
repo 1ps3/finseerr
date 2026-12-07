@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FinSeerr</title>
+  <link rel="stylesheet" href="./studio-theme.css" />
+  <link rel="stylesheet" href="./app.css" />
+</head>
+<body>
+  <div id="appShell" class="ui-shell mode-full">
+    <!-- 46px Balanced Topbar -->
+    <header class="ui-topbar" data-tauri-drag-region>
+      <div class="ui-topbar-left" data-tauri-drag-region>
+        <span class="ui-pill" id="telemetryPill">Setup Required</span>
+      </div>
+
+      <nav class="ui-nav-tabs" id="mainNav" aria-label="Main Navigation">
+        <button type="button" class="ui-nav-item active" data-view="home">Library</button>
+        <button type="button" class="ui-nav-item" data-view="discover">Discover</button>
+        <button type="button" class="ui-nav-item" data-view="requests">Requests</button>
+        <button type="button" class="ui-nav-item" data-view="player">Player</button>
+        <button type="button" class="ui-nav-item" data-view="settings">Settings</button>
+      </nav>
+
+      <div class="ui-topbar-right">
+        <div class="ui-win-controls">
+          <button type="button" class="ui-win-btn" id="btnPin" title="Pin Always on Top" aria-label="Pin Always on Top" aria-pressed="false">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5.5 2.5h5l-1 4 2.5 2.5v1.5H4V9l2.5-2.5-1-4z" />
+              <line x1="8" y1="10.5" x2="8" y2="14.5" />
+            </svg>
+          </button>
+          <button type="button" class="ui-win-btn" id="btnCompact" title="Compact Mini Player" aria-label="Compact Mini Player">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="12" height="10" rx="1.8" />
+              <rect x="7.5" y="7.5" width="5" height="3.8" rx="0.8" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+          <button type="button" class="ui-win-btn mac-hide" id="btnMin" title="Minimize" aria-label="Minimize">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <line x1="3" y1="8.5" x2="13" y2="8.5" />
+            </svg>
+          </button>
+          <button type="button" class="ui-win-btn mac-hide" id="btnMax" title="Maximize" aria-label="Maximize">
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+              <rect x="2.75" y="2.75" width="10.5" height="10.5" rx="1.6" />
+            </svg>
+          </button>
+          <button type="button" class="ui-win-btn close mac-hide" id="btnClose" title="Close" aria-label="Close">
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="ui-body">
+      <main class="ui-workspace is-locked-pane" id="mainWorkspace">
+        <!-- LIBRARY VIEW (Viewport-locked card with internal scroll) -->
+        <div class="ui-stack fs-fill-pane" data-pane="home">
+          <section class="ui-card fs-reactive-card" id="libraryCard">
+            <div class="ui-card-head">
+              <div class="ui-card-title-group">
+                <h2 class="ui-card-title">Jellyfin Library</h2>
+                <span class="ui-subtag" id="libraryCountTag">NOT CONNECTED</span>
+              </div>
+              <div class="fs-toolbar">
+                <div class="fs-search-box">
+                  <svg class="fs-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                    <circle cx="7" cy="7" r="4.6" />
+                    <line x1="10.5" y1="10.5" x2="14" y2="14" />
+                  </svg>
+                  <input type="text" class="fs-search-input" id="librarySearchInput" placeholder="Filter or search library…" />
+                  <button type="button" class="fs-search-clear" id="btnLibrarySearchClear" title="Clear search" aria-label="Clear search" hidden>
+                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                      <path d="M4 4l8 8M12 4l-8 8" />
+                    </svg>
+                  </button>
+                </div>
+                <div class="ui-seg-group" id="libraryFilterSeg" data-pill-key="library-filter">
+                  <button type="button" class="ui-seg-btn active" data-filter="all">All</button>
+                  <button type="button" class="ui-seg-btn" data-filter="movie">Movies</button>
+                  <button type="button" class="ui-seg-btn" data-filter="tv">Series</button>
+                </div>
+                <button type="button" class="ui-btn" id="btnRefreshLibrary">Refresh</button>
+              </div>
+            </div>
+
+            <div class="fs-card-scroll" id="libraryScroll">
+              <div id="libraryGrid" class="fs-poster-grid">
+                <div class="fs-empty-hint">Connect your Jellyfin server in Settings to browse and watch your library.</div>
+              </div>
+              <div class="fs-scroll-sentinel" id="librarySentinel"></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- DISCOVER (SEERR) VIEW (Viewport-locked card with internal scroll) -->
+        <div class="ui-stack fs-fill-pane" data-pane="discover" hidden>
+          <section class="ui-card fs-reactive-card" id="discoverCard">
+            <div class="ui-card-head">
+              <div class="ui-card-title-group">
+                <h2 class="ui-card-title">Seerr Discover</h2>
+                <span class="ui-subtag" id="discoverTag">TRENDING · TMDB MATCHED</span>
+              </div>
+              <div class="fs-toolbar">
+                <div class="fs-search-box">
+                  <svg class="fs-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                    <circle cx="7" cy="7" r="4.6" />
+                    <line x1="10.5" y1="10.5" x2="14" y2="14" />
+                  </svg>
+                  <input type="text" class="fs-search-input" id="seerrSearchInput" placeholder="Search movies &amp; shows…" />
+                  <button type="button" class="fs-search-clear" id="btnSeerrSearchClear" title="Clear search" aria-label="Clear search" hidden>
+                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                      <path d="M4 4l8 8M12 4l-8 8" />
+                    </svg>
+                  </button>
+                </div>
+                <div class="ui-seg-group" id="discoverCatSeg" data-pill-key="discover-cat">
+                  <button type="button" class="ui-seg-btn active" data-cat="trending">Trending</button>
+                  <button type="button" class="ui-seg-btn" data-cat="movies">Movies</button>
+                  <button type="button" class="ui-seg-btn" data-cat="tv">Series</button>
+                  <button type="button" class="ui-seg-btn" data-cat="upcoming">Upcoming</button>
+                </div>
+                <button type="button" class="ui-btn" id="btnRefreshDiscover">Refresh</button>
+              </div>
+            </div>
+
+            <div class="fs-card-scroll" id="discoverScroll">
+              <div id="discoverGrid" class="fs-poster-grid">
+                <div class="fs-empty-hint">Connect Seerr (Jellyseerr / Overseerr) in Settings to browse &amp; request titles.</div>
+              </div>
+              <div class="fs-scroll-sentinel" id="discoverSentinel"></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- REQUESTS (SEERR) VIEW (Viewport-locked card with internal scroll) -->
+        <div class="ui-stack fs-fill-pane" data-pane="requests" hidden>
+          <section class="ui-card fs-reactive-card" id="requestsCard">
+            <div class="ui-card-head">
+              <div class="ui-card-title-group">
+                <h2 class="ui-card-title">Requested Media</h2>
+                <span class="ui-subtag" id="requestsTag">SEERR QUEUE</span>
+              </div>
+              <div class="fs-toolbar">
+                <div class="ui-seg-group" id="requestsFilterSeg" data-pill-key="requests-filter">
+                  <button type="button" class="ui-seg-btn active" data-filter="all">All</button>
+                  <button type="button" class="ui-seg-btn" data-filter="available">Available</button>
+                  <button type="button" class="ui-seg-btn" data-filter="processing">Processing</button>
+                  <button type="button" class="ui-seg-btn" data-filter="pending">Pending</button>
+                </div>
+                <button type="button" class="ui-btn" id="btnRefreshRequests">Refresh</button>
+              </div>
+            </div>
+
+            <div class="fs-card-scroll" id="requestsScroll">
+              <div id="requestsList" class="fs-req-list">
+                <div class="fs-empty-hint">Your requested movies and shows will appear here — click Play on any available item.</div>
+              </div>
+              <div class="fs-scroll-sentinel" id="requestsSentinel"></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- MEDIA DETAIL VIEW (Full Seerr + Jellyfin Info: Backdrop, Trailer, Cast, Episodes, Similar) -->
+        <div class="ui-stack fs-fill-pane" data-pane="detail" hidden>
+          <section class="ui-card fs-reactive-card" id="detailCard">
+            <div class="ui-card-head">
+              <div class="fs-toolbar">
+                <button type="button" class="ui-btn" id="btnDetailBack">← Back</button>
+                <div class="ui-card-title-group">
+                  <h2 class="ui-card-title" id="detailHeaderTitle">Details</h2>
+                  <span class="ui-subtag" id="detailHeaderSubtag">MEDIA INFO</span>
+                </div>
+              </div>
+              <div class="fs-toolbar" id="detailHeaderActions"></div>
+            </div>
+
+            <div class="fs-card-scroll" id="detailScroll">
+              <div id="detailBody"></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- PLAYER VIEW (100% In-Video Overlay Cinema Player; also powers Compact Mini Player!) -->
+        <div class="ui-stack fs-fill-pane" data-pane="player" hidden>
+          <section class="ui-card" id="playerCard">
+            <div class="fs-player-stage is-paused is-controls-visible" id="playerStage" tabindex="0">
+              <video id="videoEl" playsinline preload="auto"></video>
+
+              <!-- Empty State -->
+              <div class="fs-player-empty" id="playerEmpty">
+                <div class="ui-card-title">Ready to Watch</div>
+                <div class="ui-row-desc">Select any movie or episode from Library, Discover, or Requests.</div>
+              </div>
+
+              <!-- Top In-Video Bar (Title + MPV / Mini Player / Compact Window Controls) -->
+              <div class="fs-video-top" id="videoTopBar" data-tauri-drag-region>
+                <div class="fs-video-title-wrap" data-tauri-drag-region>
+                  <div class="fs-video-title" id="playerTitle" data-tauri-drag-region>No Media Playing</div>
+                  <div class="fs-video-sub" id="playerSubtitle">IDLE</div>
+                </div>
+
+                <div class="fs-video-top-actions">
+                  <button type="button" class="ui-btn ui-btn--sm fs-full-only" id="btnPlayerMpv">Open in MPV</button>
+                  <!-- Compact Mode Window Buttons -->
+                  <button type="button" class="ui-win-btn fs-compact-only" id="btnCompactPin" title="Pin Always on Top" aria-label="Pin Always on Top" aria-pressed="false">
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M5.5 2.5h5l-1 4 2.5 2.5v1.5H4V9l2.5-2.5-1-4z" />
+                      <line x1="8" y1="10.5" x2="8" y2="14.5" />
+                    </svg>
+                  </button>
+                  <button type="button" class="ui-win-btn fs-compact-only" id="btnExpandFull" title="Return to Full Window" aria-label="Return to Full Window">
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="10 2.5 13.5 2.5 13.5 6" />
+                      <polyline points="6 13.5 2.5 13.5 2.5 10" />
+                      <line x1="13.5" y1="2.5" x2="9" y2="7" />
+                      <line x1="2.5" y1="13.5" x2="7" y2="9" />
+                    </svg>
+                  </button>
+                  <button type="button" class="ui-win-btn close fs-compact-only" id="btnCompactClose" title="Close" aria-label="Close">
+                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                      <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Centered Hover Media Controls -->
+              <div class="fs-center-controls" id="centerControls">
+                <button type="button" class="fs-center-btn fs-center-btn--skip" id="btnCenterBack" title="Back 10s (J / ←)" aria-label="Back 10 seconds">-10</button>
+                <button type="button" class="fs-center-btn fs-center-btn--play" id="btnCenterPlayPause" title="Play / Pause (Space)" aria-label="Play or Pause">
+                  <svg class="fs-ico-play" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                    <polygon points="7,4 20,12 7,20" />
+                  </svg>
+                  <svg class="fs-ico-pause" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="6" y="4" width="4.5" height="16" rx="1.2" />
+                    <rect x="13.5" y="4" width="4.5" height="16" rx="1.2" />
+                  </svg>
+                </button>
+                <button type="button" class="fs-center-btn fs-center-btn--skip" id="btnCenterFwd" title="Forward 30s (L / →)" aria-label="Forward 30 seconds">+30</button>
+              </div>
+
+              <!-- Closed Captions / Subtitles Overlay -->
+              <div class="fs-caption-layer" id="captionLayer" hidden>
+                <div class="fs-caption-text" id="captionText"></div>
+              </div>
+
+              <!-- In-Player Closed Captions (CC) Popover -->
+              <div class="fs-player-popover" id="ccPopover" hidden></div>
+
+              <!-- In-Player Settings Gear (Quality / Audio / Speed) Popover -->
+              <div class="fs-player-popover" id="gearPopover" hidden></div>
+
+              <!-- Bottom In-Video Scrubber & Transport Bar -->
+              <div class="fs-video-bottom" id="videoBottomBar">
+                <!-- Interactive Scrubber Timeline -->
+                <div class="fs-timeline" id="timelineBar" role="slider" aria-label="Seek timeline" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0">
+                  <div class="fs-timeline-tooltip" id="timelineTooltip" hidden>0:00</div>
+                  <div class="fs-timeline-track">
+                    <div class="fs-timeline-buffer" id="timelineBuffer"></div>
+                    <div class="fs-timeline-fill" id="timelineFill"></div>
+                    <div class="fs-timeline-thumb" id="timelineThumb"></div>
+                  </div>
+                </div>
+
+                <!-- Transport & Settings Buttons -->
+                <div class="fs-controls-row">
+                  <div class="fs-controls-group">
+                    <button type="button" class="fs-icon-btn" id="btnBarPlayPause" title="Play / Pause (Space)" aria-label="Play or Pause">
+                      <svg class="fs-ico-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                        <polygon points="6,4 20,12 6,20" />
+                      </svg>
+                      <svg class="fs-ico-pause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                        <rect x="6" y="4" width="4" height="16" rx="1" />
+                        <rect x="14" y="4" width="4" height="16" rx="1" />
+                      </svg>
+                    </button>
+
+                    <button type="button" class="fs-icon-btn" id="btnSkipBack" title="Back 10s" aria-label="Back 10 seconds">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                        <polyline points="3 3 3 8 8 8" />
+                      </svg>
+                    </button>
+
+                    <button type="button" class="fs-icon-btn" id="btnSkipFwd" title="Forward 30s" aria-label="Forward 30 seconds">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+                        <polyline points="21 3 21 8 16 8" />
+                      </svg>
+                    </button>
+
+                    <div class="fs-vol-inline">
+                      <button type="button" class="fs-icon-btn" id="btnMute" title="Mute / Unmute (M)" aria-label="Mute or Unmute">
+                        <svg id="volIconOn" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                          <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+                          <path d="M19 5a10 10 0 0 1 0 14" />
+                        </svg>
+                        <svg id="volIconMute" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden>
+                          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                          <line x1="23" y1="9" x2="17" y2="15" />
+                          <line x1="17" y1="9" x2="23" y2="15" />
+                        </svg>
+                      </button>
+                      <input type="range" class="ui-slider" id="volumeSlider" min="0" max="100" step="1" value="100" data-reset-value="100" />
+                    </div>
+
+                    <span class="fs-time-pill" id="timeReadout">0:00 / 0:00</span>
+                  </div>
+
+                  <div class="fs-controls-group">
+                    <!-- Closed Captions (CC) Button -->
+                    <button type="button" class="fs-icon-btn" id="btnCcMenu" title="Subtitles / Closed Captions (C)" aria-label="Subtitles and Closed Captions">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2" y="5" width="20" height="14" rx="2.5" />
+                        <path d="M10 10.5a2 2 0 0 0-3 1.5 2 2 0 0 0 3 1.5" />
+                        <path d="M17 10.5a2 2 0 0 0-3 1.5 2 2 0 0 0 3 1.5" />
+                      </svg>
+                    </button>
+
+                    <!-- Quality / Audio / Speed Settings Gear -->
+                    <button type="button" class="fs-icon-btn" id="btnGearMenu" title="Quality, Audio &amp; Playback Speed" aria-label="Playback Settings">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="3" />
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                      </svg>
+                      <span id="qualityBadgeText">AUTO</span>
+                    </button>
+
+                    <!-- Compact MPV Button (in Compact Mode) -->
+                    <button type="button" class="fs-icon-btn fs-compact-only" id="btnCompactMpv" title="Open in MPV" aria-label="Open in MPV">MPV</button>
+
+                    <!-- Mini Player Toggle (Full Mode) -->
+                    <button type="button" class="fs-icon-btn fs-full-only" id="btnPlayerMini" title="Mini Player" aria-label="Switch to Mini Player">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2" y="4" width="20" height="16" rx="2.5" />
+                        <rect x="12" y="12" width="8" height="6" rx="1" fill="currentColor" />
+                      </svg>
+                    </button>
+
+                    <!-- Fullscreen Toggle -->
+                    <button type="button" class="fs-icon-btn" id="btnPlayerFullscreen" title="Fullscreen (F)" aria-label="Toggle Fullscreen">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="15 3 21 3 21 9" />
+                        <polyline points="9 21 3 21 3 15" />
+                        <line x1="21" y1="3" x2="14" y2="10" />
+                        <line x1="3" y1="21" x2="10" y2="14" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- SETTINGS VIEW -->
+        <div class="ui-stack" data-pane="settings" hidden>
+          <section class="ui-settings-group">
+            <div class="ui-section-title">Jellyfin Server</div>
+            <form class="ui-settings-row" style="display: block;" autocomplete="off" onsubmit="return false">
+              <div class="fs-form-grid">
+                <div class="fs-field">
+                  <label class="ui-field-label" for="inpJellyfinUrl">Server URL</label>
+                  <input type="url" class="ui-input" id="inpJellyfinUrl" placeholder="http://192.168.1.50:8096" />
+                </div>
+                <div class="fs-field">
+                  <label class="ui-field-label" for="inpJellyfinUser">Username</label>
+                  <input type="text" class="ui-input" id="inpJellyfinUser" autocomplete="username" placeholder="your-username" />
+                </div>
+                <div class="fs-field">
+                  <label class="ui-field-label" for="inpJellyfinPass">Password (for Sign In)</label>
+                  <input type="password" class="ui-input" id="inpJellyfinPass" autocomplete="current-password" placeholder="••••••••" />
+                </div>
+                <div class="fs-field">
+                  <label class="ui-field-label" for="inpJellyfinToken">Access Token (Auto-filled on Sign In)</label>
+                  <input type="password" class="ui-input" id="inpJellyfinToken" autocomplete="off" placeholder="Optional API key or token" />
+                </div>
+              </div>
+              <div class="fs-toolbar" style="margin-top: 10px; justify-content: space-between;">
+                <span class="ui-row-desc" id="jellyfinStatusDesc">Not signed in</span>
+                <div class="ui-settings-row-actions">
+                  <button type="button" class="ui-btn ui-btn--row" id="btnTestJellyfin">Test</button>
+                  <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInJellyfin">Sign In</button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          <section class="ui-settings-group">
+            <div class="ui-section-title">Seerr / Jellyseerr Server</div>
+            <form class="ui-settings-row" style="display: block;" autocomplete="off" onsubmit="return false">
+              <div class="fs-form-grid">
+                <div class="fs-field">
+                  <label class="ui-field-label" for="inpSeerrUrl">Seerr URL</label>
+                  <input type="url" class="ui-input" id="inpSeerrUrl" placeholder="http://192.168.1.50:5055" />
+                </div>
+                <div class="fs-field">
+                  <label class="ui-field-label" for="inpSeerrUser">Jellyfin Username or Seerr Email</label>
+                  <input type="text" class="ui-input" id="inpSeerrUser" autocomplete="username" placeholder="Same as Jellyfin username" />
+                </div>
+                <div class="fs-field">
+                  <label class="ui-field-label" for="inpSeerrPass">Password (for Sign In)</label>
+                  <input type="password" class="ui-input" id="inpSeerrPass" autocomplete="current-password" placeholder="••••••••" />
+                </div>
+                <div class="fs-field">
+                  <label class="ui-field-label" for="inpSeerrKey">Admin API Key (Optional)</label>
+                  <input type="password" class="ui-input" id="inpSeerrKey" autocomplete="off" placeholder="Optional if signed in with user account" />
+                </div>
+              </div>
+              <div class="fs-toolbar" style="margin-top: 10px; justify-content: space-between;">
+                <span class="ui-row-desc" id="seerrStatusDesc">Not signed in</span>
+                <div class="ui-settings-row-actions">
+                  <button type="button" class="ui-btn ui-btn--row" id="btnTestSeerr">Test</button>
+                  <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInSeerr">Sign In</button>
+                  <button type="button" class="ui-btn ui-btn--row" id="btnSaveServers">Save</button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          <section class="ui-settings-group">
+            <div class="ui-section-title">External Player &amp; Sync</div>
+            <div class="ui-settings-row">
+              <div>
+                <div class="ui-row-title">MPV Executable Path</div>
+                <div class="ui-row-desc">Command or full path used by Open in MPV</div>
+              </div>
+              <input type="text" class="ui-input" id="inpMpvPath" style="width: 240px;" placeholder="mpv" />
+            </div>
+            <div class="ui-settings-row">
+              <div>
+                <div class="ui-row-title">Sync Watch Progress</div>
+                <div class="ui-row-desc">Report playback position back to Jellyfin</div>
+              </div>
+              <button type="button" class="ui-switch on" id="swSyncProgress" role="switch" aria-checked="true" aria-label="Sync Watch Progress"></button>
+            </div>
+          </section>
+
+          <section class="ui-settings-group">
+            <div class="ui-section-title">Appearance</div>
+            <div class="ui-settings-row">
+              <div>
+                <div class="ui-row-title">Theme</div>
+                <div class="ui-row-desc">Console palette and surface finish</div>
+              </div>
+              <select class="ui-select" id="themeSelect"></select>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- Persistent Right-Hand Dock (flat .ui-dock-section + .ui-divider only; zero .ui-subcard) -->
+      <aside class="ui-dock" id="inspectorDock" aria-label="Quick Inspector and Queue">
+        <div class="ui-dock-section" id="dockInspectorSection">
+          <div class="ui-card-head">
+            <h3 class="ui-card-title">Inspector</h3>
+            <span class="ui-subtag" id="inspectorStatusTag">SELECT ITEM</span>
+          </div>
+          <div id="inspectorBody">
+            <div class="fs-empty-hint" style="padding: 10px 0;">Select any movie, series, or request to inspect, watch, or request it here.</div>
+          </div>
+        </div>
+
+        <hr class="ui-divider" />
+
+        <div class="ui-dock-section">
+          <div class="ui-card-head">
+            <h3 class="ui-card-title">Continue Watching</h3>
+            <span class="ui-subtag" id="dockContinueCount">0</span>
+          </div>
+          <div id="dockContinueList" class="fs-dock-list">
+            <div class="fs-empty-hint" style="padding: 6px 0;">Nothing in progress yet.</div>
+          </div>
+        </div>
+
+        <hr class="ui-divider" />
+
+        <div class="ui-dock-section">
+          <div class="ui-card-head">
+            <h3 class="ui-card-title">Recent Requests</h3>
+            <span class="ui-subtag" id="dockRequestsCount">0</span>
+          </div>
+          <div id="dockRequestsList" class="fs-dock-list">
+            <div class="fs-empty-hint" style="padding: 6px 0;">No Seerr requests loaded.</div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script src="./vendor/hls.min.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

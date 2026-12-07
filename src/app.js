@@ -1,0 +1,2658 @@
+import { initStudioThemes, applyStudioTheme, getVisibleThemes } from "./studio-theme.js";
+import { initCustomSelects } from "./desktop-kit/select.js";
+import { initCustomColorPickers } from "./desktop-kit/color-picker.js";
+import {
+  initRangeScrollWheel,
+  initStudioMicroInteractions,
+  syncSliderFill,
+  syncAllSlidingPills,
+  runButtonAction,
+  showToast,
+} from "./desktop-kit/app-helpers.js";
+
+// ============================================================================
+// Tauri IPC Bridge
+// ============================================================================
+const tauriCore = window.__TAURI__?.core;
+const tauriEvent = window.__TAURI__?.event;
+
+async function invoke(cmd, args = {}) {
+  if (!tauriCore?.invoke) {
+    throw new Error("Tauri runtime not available");
+  }
+  return tauriCore.invoke(cmd, args);
+}
+
+// ============================================================================
+// Constants & App State
+// ============================================================================
+const LIB_PAGE_SIZE = 24;
+const REQ_PAGE_SIZE = 15;
+
+const QUALITY_TIERS = [
+  { id: "auto", label: "Auto (Direct / 20 Mbps)", badge: "AUTO", bps: 20_000_000, forceTranscode: false },
+  { id: "20m", label: "1080p High (20 Mbps)", badge: "1080P", bps: 20_000_000, forceTranscode: true },
+  { id: "10m", label: "1080p (10 Mbps)", badge: "1080P", bps: 10_000_000, forceTranscode: true },
+  { id: "4m", label: "720p (4 Mbps)", badge: "720P", bps: 4_000_000, forceTranscode: true },
+  { id: "1.5m", label: "480p (1.5 Mbps)", badge: "480P", bps: 1_500_000, forceTranscode: true },
+];
+
+const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+
+const state = {
+  config: null,
+  activeView: "home",
+  lastListView: "home",
+  detailHistory: [],
+  windowMode: "full",
+  alwaysOnTop: false,
+  jellyfinConnected: false,
+  seerrConnected: false,
+
+  // Paginated Library state
+  libraryFilter: "all",
+  libraryQuery: "",
+  library: [],
+  libraryTotal: 0,
+  libraryHasMore: false,
+  libraryLoadingMore: false,
+  libraryGen: 0,
+  librarySearchResults: null,
+
+  // Paginated Discover state
+  discoverCategory: "trending",
+  discoverItems: [],
+  discoverPage: 1,
+  discoverHasMore: false,
+  discoverLoadingMore: false,
+  discoverGen: 0,
+  isDiscoverSearch: false,
+
+  // Paginated Requests state
+  requestsFilter: "all",
+  requestItems: [],
+  requestsTotal: 0,
+  requestsHasMore: false,
+  requestsLoadingMore: false,
+  requestsGen: 0,
+
+  continueWatching: [],
+  tmdbMap: {},
+  selectedItem: null,
+  detailToken: 0,
+
+  // Player state
+  nowPlaying: null,
+  hls: null,
+  qualityId: "auto",
+  playbackSpeed: 1,
+  selectedAudioIndex: null,
+  selectedSubtitleIndex: -1,
+  burnedSubtitleIndex: null,
+  vttCues: [],
+  lastRememberedSubtitleIndex: null,
+  lastProgressSentAt: 0,
+  isScrubbing: false,
+  controlsHideTimer: null,
+  lastVolumeBeforeMute: 1,
+};
+
+// ============================================================================
+// Utility Helpers
+// ============================================================================
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function extractYouTubeKey(url) {
+  if (!url) return null;
+  const m =
+    url.match(/[?&]v=([a-zA-Z0-9_-]{11})/) ||
+    url.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/) ||
+    url.match(/embed\/([a-zA-Z0-9_-]{11})/);
+  return m ? m[1] : null;
+}
+
+function parseVttTimestamp(raw) {
+  const parts = raw.trim().split(":");
+  if (parts.length === 3) {
+    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2].replace(",", "."));
+  }
+  if (parts.length === 2) {
+    return Number(parts[0]) * 60 + Number(parts[1].replace(",", "."));
+  }
+  return 0;
+}
+
+function parseWebVtt(vttText) {
+  const cues = [];
+  if (!vttText) return cues;
+  const blocks = vttText.replace(/\r\n/g, "\n").split(/\n\n+/);
+  for (const block of blocks) {
+    const lines = block.trim().split("\n");
+    const arrowIdx = lines.findIndex((l) => l.includes("-->"));
+    if (arrowIdx === -1) continue;
+    const [startRaw, endPart] = lines[arrowIdx].split("-->");
+    const endRaw = (endPart || "").trim().split(/\s+/)[0];
+    const start = parseVttTimestamp(startRaw);
+    const end = parseVttTimestamp(endRaw);
+    const text = lines
+      .slice(arrowIdx + 1)
+      .join("\n")
+      .replace(/<[^>]+>/g, "")
+      .trim();
+    if (text && end > start) {
+      cues.push({ start, end, text });
+    }
+  }
+  return cues;
+}
+
+function resolveJellyfinId(item) {
+  if (!item) return null;
+  if (item.source === "jellyfin" && item.id) return item.id;
+  if (item.jellyfinMediaId) return item.jellyfinMediaId;
+  if (item.tmdbId) {
+    const key = `${item.mediaType || "movie"}:${item.tmdbId}`;
+    if (state.tmdbMap[key]) return state.tmdbMap[key];
+  }
+  return null;
+}
+
+function statusLabel(mediaStatus, jfId) {
+  if (jfId || mediaStatus === 5) return { text: "Available", cls: "is-available" };
+  if (mediaStatus === 4) return { text: "Partial", cls: "is-available" };
+  if (mediaStatus === 3) return { text: "Processing", cls: "is-processing" };
+  if (mediaStatus === 2) return { text: "Pending", cls: "is-pending" };
+  return null;
+}
+
+function updateTopbarTelemetry() {
+  const pill = document.getElementById("telemetryPill");
+  if (!pill) return;
+  if (state.jellyfinConnected && state.seerrConnected) {
+    pill.textContent = "Jellyfin + Seerr Online";
+  } else if (state.jellyfinConnected) {
+    pill.textContent = "Jellyfin Online";
+  } else if (state.seerrConnected) {
+    pill.textContent = "Seerr Online · Sign in Jellyfin";
+  } else {
+    pill.textContent = "Setup Required";
+  }
+}
+
+function syncPinButtons() {
+  const btns = [document.getElementById("btnPin"), document.getElementById("btnCompactPin")];
+  for (const b of btns) {
+    if (!b) continue;
+    b.classList.toggle("active", state.alwaysOnTop);
+    b.setAttribute("aria-pressed", String(state.alwaysOnTop));
+  }
+}
+
+// Resilient image attachment: retries once on transient proxy/network glitch before showing fallback
+function attachResilientImage(imgEl, fallbackTitle, onLoadedCb) {
+  if (!imgEl) return;
+  let retried = false;
+  imgEl.addEventListener("load", () => {
+    if (onLoadedCb) onLoadedCb();
+  });
+  imgEl.addEventListener("error", () => {
+    if (!retried && imgEl.src) {
+      retried = true;
+      const orig = imgEl.src;
+      setTimeout(() => {
+        if (!imgEl.isConnected) return;
+        const sep = orig.includes("?") ? "&" : "?";
+        imgEl.src = `${orig}${sep}_retry=1`;
+      }, 550);
+      return;
+    }
+    const fb = document.createElement("div");
+    fb.className = "fs-poster-fallback";
+    fb.textContent = fallbackTitle || "No Preview";
+    imgEl.replaceWith(fb);
+  });
+  if (imgEl.complete && imgEl.naturalWidth > 0 && onLoadedCb) {
+    onLoadedCb();
+  }
+}
+
+// ============================================================================
+// Reactive Poster Color Extraction, Card Radial Glow & 3D Mouse Tilt
+// ============================================================================
+const posterColorCache = new Map();
+const posterColorInFlight = new Map();
+const tmdbBackfillCache = new Map();
+const sampleCanvas = document.createElement("canvas");
+sampleCanvas.width = 24;
+sampleCanvas.height = 36;
+const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+
+let sampleActiveCount = 0;
+const sampleQueue = [];
+
+function runNextPosterSample() {
+  // Keep concurrency gentle (2) so color sampling never competes with visible poster downloads
+  while (sampleActiveCount < 2 && sampleQueue.length > 0) {
+    const job = sampleQueue.shift();
+    sampleActiveCount++;
+    job().finally(() => {
+      sampleActiveCount--;
+      runNextPosterSample();
+    });
+  }
+}
+
+function enqueuePosterSample(fn) {
+  return new Promise((resolve) => {
+    sampleQueue.push(async () => {
+      try {
+        resolve(await fn());
+      } catch (_) {
+        resolve(null);
+      }
+    });
+    runNextPosterSample();
+  });
+}
+
+function rgbToVibrantHex(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+
+  let h = 0;
+  if (d > 0.0001) {
+    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+    else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+    else h = ((rn - gn) / d + 4) / 6;
+  }
+  const lRaw = (max + min) / 2;
+  const sRaw = d === 0 ? 0 : d / (1 - Math.abs(2 * lRaw - 1));
+
+  const s = sRaw < 0.08 ? 0.16 : Math.min(0.92, Math.max(0.64, sRaw * 1.35));
+  const l = Math.min(0.66, Math.max(0.56, lRaw));
+
+  const hue2rgb = (p, q, t) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const ro = Math.round(hue2rgb(p, q, h + 1 / 3) * 255);
+  const go = Math.round(hue2rgb(p, q, h) * 255);
+  const bo = Math.round(hue2rgb(p, q, h - 1 / 3) * 255);
+  return `#${[ro, go, bo].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function computeVibrantColorFromImage(img) {
+  if (!sampleCtx) return null;
+  sampleCtx.clearRect(0, 0, 24, 36);
+  sampleCtx.drawImage(img, 0, 0, 24, 36);
+  const { data } = sampleCtx.getImageData(0, 0, 24, 36);
+
+  let rSum = 0;
+  let gSum = 0;
+  let bSum = 0;
+  let wSum = 0;
+  let rFallback = 0;
+  let gFallback = 0;
+  let bFallback = 0;
+  let countFallback = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 128) continue;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+
+    rFallback += r;
+    gFallback += g;
+    bFallback += b;
+    countFallback++;
+
+    if (max < 36 || min > 228) continue;
+    const sat = max === 0 ? 0 : (max - min) / max;
+    const lum = (max + min) / 510;
+    const lumWeight = 1 - Math.abs(lum - 0.52) * 1.15;
+    const weight = Math.max(0.08, (0.2 + sat * 2.2) * Math.max(0.2, lumWeight));
+
+    rSum += r * weight;
+    gSum += g * weight;
+    bSum += b * weight;
+    wSum += weight;
+  }
+
+  if (wSum > 0.1) {
+    return rgbToVibrantHex(rSum / wSum, gSum / wSum, bSum / wSum);
+  }
+  if (countFallback > 0) {
+    return rgbToVibrantHex(
+      rFallback / countFallback,
+      gFallback / countFallback,
+      bFallback / countFallback
+    );
+  }
+  return null;
+}
+
+function loadImageElement(src, useCors) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    if (useCors) im.crossOrigin = "anonymous";
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error("img load error"));
+    im.src = src;
+  });
+}
+
+function getPosterColor(posterUrl) {
+  if (!posterUrl) return Promise.resolve(null);
+  if (posterColorCache.has(posterUrl)) {
+    return Promise.resolve(posterColorCache.get(posterUrl));
+  }
+  if (posterColorInFlight.has(posterUrl)) {
+    return posterColorInFlight.get(posterUrl);
+  }
+
+  const p = enqueuePosterSample(async () => {
+    const thumbUrl = posterUrl.includes("fillWidth=340")
+      ? posterUrl.replace("fillWidth=340", "fillWidth=64")
+      : posterUrl.includes("/t/p/w342/")
+      ? posterUrl.replace("/t/p/w342/", "/t/p/w92/")
+      : posterUrl;
+
+    let color = null;
+    try {
+      const corsImg = await loadImageElement(thumbUrl, true);
+      color = computeVibrantColorFromImage(corsImg);
+    } catch (_) {
+      try {
+        const dataUrl = await invoke("fetch_poster_sample", { url: thumbUrl });
+        const dataImg = await loadImageElement(dataUrl, false);
+        color = computeVibrantColorFromImage(dataImg);
+      } catch (_) {}
+    }
+
+    if (color) posterColorCache.set(posterUrl, color);
+    posterColorInFlight.delete(posterUrl);
+    return color;
+  });
+
+  posterColorInFlight.set(posterUrl, p);
+  return p;
+}
+
+function applyReactiveCardGlow(cardSection, color) {
+  if (!cardSection || !color) return;
+  cardSection.style.setProperty("--card-glow", color);
+  cardSection.style.setProperty("--card-accent", color);
+}
+
+function wireMovieCardInteractions(card, item, parentReactiveCard) {
+  const applyPosterGlowWhenReady = (url) => {
+    if (!url) return;
+    card.dataset.posterUrl = url;
+    getPosterColor(url).then((color) => {
+      if (!color) return;
+      card.style.setProperty("--poster-glow", color);
+      if (parentReactiveCard && !parentReactiveCard.dataset.restingGlow) {
+        parentReactiveCard.dataset.restingGlow = color;
+        applyReactiveCardGlow(parentReactiveCard, color);
+      }
+      if (card.matches(":hover") && parentReactiveCard) {
+        applyReactiveCardGlow(parentReactiveCard, color);
+      }
+    });
+  };
+
+  const imgEl = card.querySelector("img");
+  if (imgEl && item.posterUrl) {
+    if (posterColorCache.has(item.posterUrl)) {
+      const cached = posterColorCache.get(item.posterUrl);
+      card.style.setProperty("--poster-glow", cached);
+      if (parentReactiveCard && !parentReactiveCard.dataset.restingGlow) {
+        parentReactiveCard.dataset.restingGlow = cached;
+        applyReactiveCardGlow(parentReactiveCard, cached);
+      }
+    }
+    attachResilientImage(imgEl, item.title, () => applyPosterGlowWhenReady(item.posterUrl));
+  } else if (!item.posterUrl && item.tmdbId && state.seerrConnected) {
+    // Backfill missing Jellyfin poster (e.g. upcoming/placeholder series) from Seerr TMDB metadata!
+    const cacheKey = `${item.mediaType || "movie"}:${item.tmdbId}`;
+    const populateBackfill = (url) => {
+      if (!url || !card.isConnected) return;
+      item.posterUrl = url;
+      const box = card.querySelector(".fs-poster-box");
+      const fb = box?.querySelector(".fs-poster-fallback");
+      if (box && fb) {
+        const newImg = document.createElement("img");
+        newImg.src = url;
+        newImg.alt = item.title || "";
+        fb.replaceWith(newImg);
+        attachResilientImage(newImg, item.title, () => applyPosterGlowWhenReady(url));
+      }
+    };
+    if (tmdbBackfillCache.has(cacheKey)) {
+      populateBackfill(tmdbBackfillCache.get(cacheKey));
+    } else {
+      invoke("seerr_media_detail", {
+        mediaType: item.mediaType || "movie",
+        tmdbId: item.tmdbId,
+      })
+        .then((d) => {
+          tmdbBackfillCache.set(cacheKey, d.posterUrl || "");
+          if (d.posterUrl) populateBackfill(d.posterUrl);
+        })
+        .catch(() => {});
+    }
+  }
+
+  let rafId = 0;
+  let lastX = 0;
+  let lastY = 0;
+
+  card.addEventListener("pointerenter", () => {
+    card.classList.add("is-tilting");
+    const url = card.dataset.posterUrl || item.posterUrl;
+    if (url && posterColorCache.has(url) && parentReactiveCard) {
+      applyReactiveCardGlow(parentReactiveCard, posterColorCache.get(url));
+    }
+  });
+
+  card.addEventListener("pointermove", (e) => {
+    if (document.hidden || document.documentElement.dataset.theme === "liquidglass") return;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      const rect = card.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const x = Math.max(0, Math.min(rect.width, lastX - rect.left));
+      const y = Math.max(0, Math.min(rect.height, lastY - rect.top));
+      const nx = x / rect.width - 0.5;
+      const ny = y / rect.height - 0.5;
+      card.style.setProperty("--mx", `${x.toFixed(1)}px`);
+      card.style.setProperty("--my", `${y.toFixed(1)}px`);
+      card.style.setProperty("--rx", `${(-ny * 10).toFixed(2)}deg`);
+      card.style.setProperty("--ry", `${(nx * 10).toFixed(2)}deg`);
+    });
+  });
+
+  card.addEventListener("pointerleave", () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    card.classList.remove("is-tilting");
+    card.style.setProperty("--rx", "0deg");
+    card.style.setProperty("--ry", "0deg");
+    if (parentReactiveCard) {
+      const fallback =
+        (state.selectedItem?.posterUrl && posterColorCache.get(state.selectedItem.posterUrl)) ||
+        parentReactiveCard.dataset.restingGlow;
+      if (fallback) applyReactiveCardGlow(parentReactiveCard, fallback);
+    }
+  });
+}
+
+// ============================================================================
+// Navigation, Detail History & Window Mode
+// ============================================================================
+function getScrollElForView(view) {
+  if (view === "home") return document.getElementById("libraryScroll");
+  if (view === "discover") return document.getElementById("discoverScroll");
+  if (view === "requests") return document.getElementById("requestsScroll");
+  if (view === "detail") return document.getElementById("detailScroll");
+  return null;
+}
+
+function selectView(view, { preserveHistory = false } = {}) {
+  if (!view) return;
+  if (state.activeView === view) return;
+
+  if (!preserveHistory && view !== "detail") {
+    state.detailHistory = [];
+    if (view === "home" || view === "discover" || view === "requests") {
+      state.lastListView = view;
+    }
+  }
+
+  state.activeView = view;
+
+  const navHighlight = view === "detail" ? state.lastListView : view;
+  document.querySelectorAll("#mainNav .ui-nav-item").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === navHighlight);
+  });
+
+  const workspace = document.getElementById("mainWorkspace");
+  workspace.classList.toggle("is-locked-pane", view !== "settings");
+
+  let activePane = null;
+  document.querySelectorAll("[data-pane]").forEach((pane) => {
+    const show = pane.dataset.pane === view;
+    pane.hidden = !show;
+    if (show) activePane = pane;
+  });
+
+  if (activePane) {
+    requestAnimationFrame(() => syncAllSlidingPills(true, activePane));
+  }
+
+  if (view === "discover" && state.seerrConnected && state.discoverItems.length === 0) {
+    loadDiscover(true);
+  }
+  if (view === "requests" && state.seerrConnected && state.requestItems.length === 0) {
+    loadRequests(true);
+  }
+}
+
+function goBackFromDetail() {
+  const prev = state.detailHistory.pop();
+  if (!prev) {
+    selectView(state.lastListView || "home");
+    return;
+  }
+  if (prev.type === "item") {
+    openMediaDetail(prev.item, { pushHistory: false });
+  } else {
+    selectView(prev.view, { preserveHistory: true });
+    requestAnimationFrame(() => {
+      const sc = getScrollElForView(prev.view);
+      if (sc && typeof prev.scrollTop === "number") {
+        sc.scrollTop = prev.scrollTop;
+      }
+    });
+  }
+}
+
+async function setWindowMode(nextMode) {
+  const shell = document.getElementById("appShell");
+  try {
+    closePlayerPopovers();
+    const applied = await invoke("set_window_mode", { mode: nextMode });
+    state.windowMode = applied;
+    document.documentElement.classList.toggle("is-compact-mode", applied === "compact");
+    shell.classList.toggle("mode-full", applied === "full");
+    shell.classList.toggle("mode-compact", applied === "compact");
+    if (applied === "full") {
+      const activePane = document.querySelector(`[data-pane="${state.activeView}"]`);
+      if (activePane) requestAnimationFrame(() => syncAllSlidingPills(true, activePane));
+    }
+  } catch (err) {
+    showToast(`Mode switch failed: ${err}`, "danger");
+  }
+}
+
+async function togglePin() {
+  try {
+    const next = !state.alwaysOnTop;
+    const applied = await invoke("set_always_on_top", { pinned: next });
+    state.alwaysOnTop = applied;
+    syncPinButtons();
+    showToast(applied ? "Pinned Always on Top" : "Unpinned Window", "ok");
+  } catch (err) {
+    showToast(`Pin failed: ${err}`, "danger");
+  }
+}
+
+// ============================================================================
+// Trailer Modal (Mounted strictly on document.body per AI_CONTRACT Rule 5)
+// ============================================================================
+function openTrailerModal(trailer, title) {
+  const ytKey = trailer.key || extractYouTubeKey(trailer.url);
+  const watchUrl = trailer.url || (ytKey ? `https://www.youtube.com/watch?v=${ytKey}` : "");
+  if (!ytKey && !watchUrl) return;
+
+  if (!ytKey) {
+    invoke("open_external_url", { url: watchUrl }).catch((e) => showToast(String(e), "danger"));
+    return;
+  }
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "ui-modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="fs-trailer-modal-card" role="dialog" aria-modal="true" aria-label="${esc(title)} Trailer">
+      <div class="ui-card-head" style="margin-bottom: 0;">
+        <div class="ui-card-title-group">
+          <h3 class="ui-card-title">${esc(trailer.name || `${title} — Trailer`)}</h3>
+          <span class="ui-subtag">YOUTUBE TRAILER</span>
+        </div>
+        <div class="fs-toolbar">
+          <button type="button" class="ui-btn ui-btn--sm" data-role="open-ext">Open in Browser</button>
+          <button type="button" class="ui-btn ui-btn--sm" data-role="close-modal">Close</button>
+        </div>
+      </div>
+      <div class="fs-trailer-frame-wrap">
+        <iframe
+          src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytKey)}?autoplay=1&rel=0&modestbranding=1"
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+          allowfullscreen
+          referrerpolicy="strict-origin-when-cross-origin"
+        ></iframe>
+      </div>
+    </div>
+  `;
+
+  const dismiss = () => {
+    document.removeEventListener("keydown", onEsc);
+    backdrop.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key === "Escape") dismiss();
+  };
+
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) dismiss();
+  });
+  backdrop.querySelector('[data-role="close-modal"]').addEventListener("click", dismiss);
+  backdrop.querySelector('[data-role="open-ext"]').addEventListener("click", () => {
+    invoke("open_external_url", { url: watchUrl }).catch((err) => showToast(String(err), "danger"));
+    dismiss();
+  });
+
+  document.addEventListener("keydown", onEsc);
+  document.body.appendChild(backdrop);
+}
+
+// ============================================================================
+// Seerr + Jellyfin Unified Media Detail View
+// ============================================================================
+async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
+  const key =
+    rawItem.key ||
+    (rawItem.source === "jellyfin"
+      ? `jf:${rawItem.id}`
+      : `tmdb:${rawItem.mediaType || "movie"}:${rawItem.tmdbId}`);
+  const item = { ...rawItem, key };
+
+  // Save current view & scroll position before navigating
+  if (pushHistory) {
+    if (state.activeView === "detail" && state.detailCurrentItem) {
+      state.detailHistory.push({ type: "item", item: state.detailCurrentItem });
+    } else {
+      const sc = getScrollElForView(state.activeView);
+      state.detailHistory.push({
+        type: "view",
+        view: state.activeView,
+        scrollTop: sc ? sc.scrollTop : 0,
+      });
+    }
+  }
+  state.detailCurrentItem = item;
+
+  // Keep right-hand Inspector dock synced simultaneously
+  selectInspectorItem(item);
+  selectView("detail", { preserveHistory: true });
+
+  const detailScroll = document.getElementById("detailScroll");
+  if (detailScroll) detailScroll.scrollTop = 0;
+
+  const detailCard = document.getElementById("detailCard");
+  const headerTitle = document.getElementById("detailHeaderTitle");
+  const headerSubtag = document.getElementById("detailHeaderSubtag");
+  const headerActions = document.getElementById("detailHeaderActions");
+  const body = document.getElementById("detailBody");
+
+  headerTitle.textContent = item.title || "Media Details";
+  const initialJfId = resolveJellyfinId(item);
+  headerSubtag.textContent = initialJfId ? "IN JELLYFIN · LOADING DETAILS…" : "LOADING DETAILS…";
+  headerActions.innerHTML = "";
+
+  if (item.posterUrl) {
+    getPosterColor(item.posterUrl).then((color) => {
+      if (color && state.detailCurrentItem?.key === item.key) {
+        applyReactiveCardGlow(detailCard, color);
+      }
+    });
+  }
+
+  // Render immediate skeleton with what we already have while full cast/trailers load
+  body.innerHTML = `<div class="fs-empty-hint">Loading cast, trailers, and full synopsis…</div>`;
+
+  const token = ++state.detailToken;
+  const mediaType = item.mediaType === "tv" ? "tv" : "movie";
+
+  const [jfRes, seerrRes, epsRes] = await Promise.allSettled([
+    initialJfId ? invoke("jellyfin_item_detail", { itemId: initialJfId }) : Promise.resolve(null),
+    item.tmdbId && state.seerrConnected
+      ? invoke("seerr_media_detail", { mediaType, tmdbId: item.tmdbId })
+      : Promise.resolve(null),
+    initialJfId && mediaType === "tv"
+      ? invoke("jellyfin_episodes", { seriesId: initialJfId })
+      : Promise.resolve(null),
+  ]);
+
+  if (token !== state.detailToken) return;
+
+  const jfDetail = jfRes.status === "fulfilled" ? jfRes.value : null;
+  let seerrDetail = seerrRes.status === "fulfilled" ? seerrRes.value : null;
+
+  // If clicked from Jellyfin and item had tmdb_id inside jfDetail that wasn't on rawItem, fetch Seerr too
+  const discoveredTmdb = item.tmdbId || jfDetail?.item?.tmdbId;
+  if (!seerrDetail && discoveredTmdb && state.seerrConnected) {
+    try {
+      seerrDetail = await invoke("seerr_media_detail", { mediaType, tmdbId: discoveredTmdb });
+    } catch (_) {}
+  }
+  if (token !== state.detailToken) return;
+
+  const episodes = epsRes.status === "fulfilled" && Array.isArray(epsRes.value) ? epsRes.value : [];
+
+  const finalJfId =
+    initialJfId ||
+    seerrDetail?.jellyfinMediaId ||
+    (discoveredTmdb ? state.tmdbMap[`${mediaType}:${discoveredTmdb}`] : null);
+
+  const title = seerrDetail?.title || jfDetail?.item?.title || item.title || "Untitled";
+  const year =
+    seerrDetail?.year ||
+    (jfDetail?.item?.year ? String(jfDetail.item.year) : item.year ? String(item.year) : "");
+  const tagline = seerrDetail?.tagline || jfDetail?.tagline || "";
+  const overview =
+    seerrDetail?.overview || jfDetail?.item?.overview || item.overview || "No synopsis available.";
+  const rating = seerrDetail?.rating ?? jfDetail?.item?.rating ?? item.rating;
+  const runtimeMin = seerrDetail?.runtimeMinutes || jfDetail?.runtimeMinutes || null;
+  const releaseStatus = seerrDetail?.releaseStatus || "";
+  const officialRating = jfDetail?.officialRating || "";
+  const posterUrl = item.posterUrl || jfDetail?.item?.posterUrl || seerrDetail?.posterUrl || null;
+  const backdropUrl =
+    seerrDetail?.backdropUrl || jfDetail?.item?.backdropUrl || item.backdropUrl || posterUrl;
+  const genres =
+    seerrDetail?.genres?.length > 0 ? seerrDetail.genres : jfDetail?.genres || [];
+  const directors =
+    seerrDetail?.directors?.length > 0 ? seerrDetail.directors : jfDetail?.directors || [];
+  const studios =
+    seerrDetail?.studios?.length > 0 ? seerrDetail.studios : jfDetail?.studios || [];
+  const cast = seerrDetail?.cast?.length > 0 ? seerrDetail.cast : jfDetail?.cast || [];
+  const recommendations = seerrDetail?.recommendations || [];
+  const mediaStatus = seerrDetail?.mediaStatus || item.mediaStatus || (finalJfId ? 5 : 1);
+
+  let trailers = seerrDetail?.trailers || [];
+  if (trailers.length === 0 && jfDetail?.trailerUrl) {
+    const yk = extractYouTubeKey(jfDetail.trailerUrl) || "";
+    trailers = [{ name: `${title} — Trailer`, key: yk, url: jfDetail.trailerUrl, videoType: "Trailer" }];
+  }
+
+  const badge = statusLabel(mediaStatus, finalJfId);
+  headerTitle.textContent = title;
+  headerSubtag.textContent = finalJfId
+    ? "AVAILABLE IN JELLYFIN"
+    : badge
+    ? `SEERR · ${badge.text.toUpperCase()}`
+    : "NOT REQUESTED";
+
+  if (posterUrl) {
+    getPosterColor(posterUrl).then((color) => {
+      if (color && state.detailCurrentItem?.key === item.key) {
+        applyReactiveCardGlow(detailCard, color);
+      }
+    });
+  }
+
+  // Fact badges
+  const facts = [];
+  if (badge) facts.push(`<span class="fs-badge ${badge.cls}">${esc(badge.text)}</span>`);
+  facts.push(`<span class="ui-pill">${mediaType === "tv" ? "Series" : "Movie"}</span>`);
+  if (year) facts.push(`<span class="ui-pill">${esc(year)}</span>`);
+  if (officialRating) facts.push(`<span class="ui-pill">${esc(officialRating)}</span>`);
+  if (runtimeMin) facts.push(`<span class="ui-pill">${runtimeMin} min</span>`);
+  if (seerrDetail?.seasonCount) {
+    facts.push(`<span class="ui-pill">${seerrDetail.seasonCount} Season${seerrDetail.seasonCount === 1 ? "" : "s"}</span>`);
+  }
+  if (typeof rating === "number" && rating > 0) {
+    facts.push(`<span class="ui-pill">★ ${rating.toFixed(1)}</span>`);
+  }
+  if (releaseStatus) facts.push(`<span class="ui-pill">${esc(releaseStatus)}</span>`);
+
+  const genresHtml =
+    genres.length > 0
+      ? `<div class="fs-detail-genres">${genres
+          .map((g) => `<span class="fs-genre-chip">${esc(g)}</span>`)
+          .join("")}</div>`
+      : "";
+
+  const creditsParts = [];
+  if (directors.length > 0) {
+    creditsParts.push(
+      `<span>${mediaType === "tv" ? "Created by" : "Directed by"}: <strong>${esc(
+        directors.join(", ")
+      )}</strong></span>`
+    );
+  }
+  if (studios.length > 0) {
+    creditsParts.push(`<span>Studio: <strong>${esc(studios.join(", "))}</strong></span>`);
+  }
+
+  const posterHtml = posterUrl
+    ? `<img src="${esc(posterUrl)}" alt="${esc(title)}" />`
+    : `<div class="fs-poster-fallback">${esc(title)}</div>`;
+
+  body.innerHTML = `
+    <div class="fs-detail-wrap">
+      <div class="fs-detail-hero">
+        ${backdropUrl ? `<div class="fs-detail-backdrop" style="background-image:url('${esc(backdropUrl)}')"></div>` : ""}
+        <div class="fs-detail-hero-inner">
+          <div class="fs-detail-poster">${posterHtml}</div>
+          <div class="fs-detail-main">
+            <h1 class="fs-detail-title">${esc(title)}</h1>
+            ${tagline ? `<div class="fs-detail-tagline">“${esc(tagline)}”</div>` : ""}
+            <div class="fs-detail-facts">${facts.join("")}</div>
+            ${genresHtml}
+            <div class="fs-detail-overview">${esc(overview)}</div>
+            ${creditsParts.length > 0 ? `<div class="fs-detail-credits-line">${creditsParts.join("")}</div>` : ""}
+            <div class="fs-detail-cta-row" data-role="detail-ctas"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="fs-detail-section" data-role="episodes-section" hidden>
+        <div class="fs-detail-sec-head">
+          <span class="fs-detail-sec-title">Episodes in Jellyfin</span>
+          <div class="fs-season-tabs" data-role="season-tabs"></div>
+        </div>
+        <div class="fs-ep-list" data-role="episodes-list"></div>
+      </div>
+
+      <div class="fs-detail-section" data-role="cast-section" ${cast.length === 0 ? "hidden" : ""}>
+        <div class="fs-detail-sec-head">
+          <span class="fs-detail-sec-title">Cast</span>
+          <span class="ui-subtag">${cast.length} ACTORS</span>
+        </div>
+        <div class="fs-cast-rail" data-role="cast-rail"></div>
+      </div>
+
+      <div class="fs-detail-section" data-role="recs-section" ${recommendations.length === 0 ? "hidden" : ""}>
+        <div class="fs-detail-sec-head">
+          <span class="fs-detail-sec-title">Recommended &amp; Similar</span>
+          <span class="ui-subtag">SEERR DISCOVER</span>
+        </div>
+        <div class="fs-poster-grid" data-role="recs-grid"></div>
+      </div>
+    </div>
+  `;
+
+  attachResilientImage(body.querySelector(".fs-detail-poster img"), title);
+
+  // Wire Action Buttons (Play Now / MPV / Request HD / Request 4K / Watch Trailer)
+  const ctaContainer = body.querySelector('[data-role="detail-ctas"]');
+  if (finalJfId) {
+    const btnPlay = document.createElement("button");
+    btnPlay.type = "button";
+    btnPlay.className = "ui-btn is-accent";
+    btnPlay.textContent = "▶ Play Now";
+    btnPlay.addEventListener("click", () => playJellyfinItem(finalJfId));
+    ctaContainer.appendChild(btnPlay);
+
+    const btnMpv = document.createElement("button");
+    btnMpv.type = "button";
+    btnMpv.className = "ui-btn";
+    btnMpv.textContent = "Open in MPV";
+    btnMpv.addEventListener("click", async () => {
+      try {
+        const info = await invoke("jellyfin_playback_info", { itemId: finalJfId });
+        await invoke("open_in_mpv", {
+          streamUrl: info.directUrl,
+          title: info.title,
+          startSeconds: info.resumeSeconds || 0,
+        });
+        showToast(`Launched MPV: ${info.title}`, "ok");
+      } catch (err) {
+        showToast(String(err), "danger");
+      }
+    });
+    ctaContainer.appendChild(btnMpv);
+  } else if (discoveredTmdb && state.seerrConnected) {
+    const canRequest = !mediaStatus || mediaStatus === 1;
+    const btnReq = document.createElement("button");
+    btnReq.type = "button";
+    btnReq.className = `ui-btn ${canRequest ? "is-accent" : ""}`;
+    btnReq.textContent = canRequest ? "Request HD" : badge?.text || "Requested";
+    btnReq.disabled = !canRequest;
+    if (canRequest) {
+      btnReq.addEventListener("click", () =>
+        runButtonAction(
+          btnReq,
+          async () => {
+            await invoke("seerr_request_media", {
+              mediaType,
+              tmdbId: discoveredTmdb,
+              is4k: false,
+            });
+            showToast(`Requested "${title}" on Seerr`, "ok");
+            loadRequests(true);
+          },
+          { pendingLabel: "REQUESTING…", okLabel: "REQUESTED ✓" }
+        )
+      );
+    }
+    ctaContainer.appendChild(btnReq);
+
+    if (canRequest) {
+      const btn4k = document.createElement("button");
+      btn4k.type = "button";
+      btn4k.className = "ui-btn";
+      btn4k.textContent = "Request 4K";
+      btn4k.addEventListener("click", () =>
+        runButtonAction(
+          btn4k,
+          async () => {
+            await invoke("seerr_request_media", {
+              mediaType,
+              tmdbId: discoveredTmdb,
+              is4k: true,
+            });
+            showToast(`Requested 4K "${title}" on Seerr`, "ok");
+            loadRequests(true);
+          },
+          { pendingLabel: "REQUESTING…", okLabel: "REQUESTED ✓" }
+        )
+      );
+      ctaContainer.appendChild(btn4k);
+    }
+  }
+
+  if (trailers.length > 0) {
+    const primaryTrailer = trailers[0];
+    const btnTrailer = document.createElement("button");
+    btnTrailer.type = "button";
+    btnTrailer.className = "ui-btn";
+    btnTrailer.textContent = "Watch Trailer";
+    btnTrailer.addEventListener("click", () => openTrailerModal(primaryTrailer, title));
+    ctaContainer.appendChild(btnTrailer);
+  }
+
+  // Render TV Seasons & Episodes picker if available in Jellyfin
+  if (episodes.length > 0) {
+    const epSec = body.querySelector('[data-role="episodes-section"]');
+    const seasonTabs = body.querySelector('[data-role="season-tabs"]');
+    const epList = body.querySelector('[data-role="episodes-list"]');
+    epSec.hidden = false;
+
+    const seasonsMap = new Map();
+    for (const ep of episodes) {
+      const sNum = ep.seasonNumber ?? 1;
+      if (!seasonsMap.has(sNum)) seasonsMap.set(sNum, []);
+      seasonsMap.get(sNum).push(ep);
+    }
+    const seasonNums = Array.from(seasonsMap.keys()).sort((a, b) => a - b);
+    let activeSeason = seasonNums[0];
+
+    const renderSeasonEpisodes = (sNum) => {
+      activeSeason = sNum;
+      seasonTabs.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("is-accent", Number(b.dataset.season) === sNum);
+      });
+      epList.innerHTML = "";
+      for (const ep of seasonsMap.get(sNum) || []) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "fs-ep-row";
+        const code = `S${String(sNum).padStart(2, "0")}E${String(ep.episodeNumber || 1).padStart(2, "0")}`;
+        const mins = ep.runtimeTicks ? `${Math.round(ep.runtimeTicks / 600_000_000)}m` : "";
+        row.innerHTML = `
+          <div class="fs-ep-info">
+            <div class="fs-ep-title">${esc(code)} · ${esc(ep.title)}</div>
+            <div class="fs-ep-desc">${esc(ep.overview || "")}</div>
+          </div>
+          <span class="ui-pill">${esc(mins ? `${mins} · Play` : "Play")}</span>
+        `;
+        row.addEventListener("click", () => playJellyfinItem(ep.id));
+        epList.appendChild(row);
+      }
+    };
+
+    for (const sNum of seasonNums) {
+      const sb = document.createElement("button");
+      sb.type = "button";
+      sb.className = `ui-btn ui-btn--sm${sNum === activeSeason ? " is-accent" : ""}`;
+      sb.dataset.season = String(sNum);
+      sb.textContent = sNum === 0 ? "Specials" : `Season ${sNum}`;
+      sb.addEventListener("click", () => renderSeasonEpisodes(sNum));
+      seasonTabs.appendChild(sb);
+    }
+    renderSeasonEpisodes(activeSeason);
+  }
+
+  // Render Cast Cards
+  if (cast.length > 0) {
+    const castRail = body.querySelector('[data-role="cast-rail"]');
+    const frag = document.createDocumentFragment();
+    for (const actor of cast) {
+      const c = document.createElement("div");
+      c.className = "fs-cast-card";
+      const initials = actor.name
+        .split(/\s+/)
+        .map((w) => w[0] || "")
+        .join("")
+        .slice(0, 2)
+        .toUpperCase();
+      c.innerHTML = `
+        <div class="fs-cast-photo">
+          ${actor.photoUrl ? `<img src="${esc(actor.photoUrl)}" alt="${esc(actor.name)}" />` : esc(initials)}
+        </div>
+        <div class="fs-cast-name" title="${esc(actor.name)}">${esc(actor.name)}</div>
+        <div class="fs-cast-role" title="${esc(actor.character)}">${esc(actor.character || "Cast")}</div>
+      `;
+      const img = c.querySelector("img");
+      if (img) {
+        img.addEventListener("error", () => {
+          img.replaceWith(document.createTextNode(initials));
+        });
+      }
+      frag.appendChild(c);
+    }
+    castRail.appendChild(frag);
+  }
+
+  // Render Recommended / Similar Titles
+  if (recommendations.length > 0) {
+    const recsGrid = body.querySelector('[data-role="recs-grid"]');
+    appendPosterCards(recsGrid, recommendations, "seerr", detailCard);
+  }
+}
+
+// ============================================================================
+// Incremental Card Appending & Rendering (Library, Discover, Requests, Dock)
+// ============================================================================
+function createPosterCardElement(raw, source, parentReactiveCard) {
+  const item = { ...raw, source };
+  const jfId = resolveJellyfinId(item);
+  const badge = statusLabel(item.mediaStatus, jfId);
+  const key = source === "jellyfin" ? `jf:${item.id}` : `tmdb:${item.mediaType}:${item.tmdbId}`;
+  const isSelected = state.selectedItem?.key === key;
+
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = `fs-media-card${isSelected ? " is-selected" : ""}`;
+  card.dataset.role = "media-card";
+  card.dataset.itemKey = key;
+
+  const progressHtml =
+    item.playedPercentage > 1 && item.playedPercentage < 96
+      ? `<div class="fs-progress-track"><div class="fs-progress-fill" style="width:${item.playedPercentage.toFixed(1)}%"></div></div>`
+      : "";
+
+  const badgeHtml = badge
+    ? `<span class="fs-badge ${badge.cls}">${esc(badge.text)}</span>`
+    : "";
+  const typeTag = `<span class="fs-badge">${item.mediaType === "tv" ? "TV" : "MOVIE"}</span>`;
+
+  const posterHtml = item.posterUrl
+    ? `<img src="${esc(item.posterUrl)}" alt="${esc(item.title)}" />`
+    : `<div class="fs-poster-fallback">${esc(item.title)}</div>`;
+
+  const metaParts = [];
+  if (item.year) metaParts.push(item.year);
+  if (typeof item.rating === "number" && item.rating > 0) metaParts.push(`★ ${item.rating.toFixed(1)}`);
+
+  card.innerHTML = `
+    <div class="fs-poster-box">
+      ${posterHtml}
+      <div class="fs-badge-row">${badgeHtml}${typeTag}</div>
+      ${progressHtml}
+    </div>
+    <div class="fs-media-title">${esc(item.title)}</div>
+    <div class="fs-media-meta">${esc(metaParts.join(" · ") || item.subtitle || "")}</div>
+  `;
+
+  wireMovieCardInteractions(card, item, parentReactiveCard);
+
+  card.addEventListener("click", () => openMediaDetail({ ...item, key }));
+  return card;
+}
+
+function appendPosterCards(container, items, source, parentReactiveCard) {
+  const frag = document.createDocumentFragment();
+  for (const raw of items) {
+    frag.appendChild(createPosterCardElement(raw, source, parentReactiveCard));
+  }
+  container.appendChild(frag);
+}
+
+function renderFullPosterGrid(container, items, source) {
+  container.innerHTML = "";
+  const parentReactiveCard = container.closest(".fs-reactive-card");
+  if (parentReactiveCard) {
+    delete parentReactiveCard.dataset.restingGlow;
+  }
+  if (!items || items.length === 0) {
+    container.innerHTML = `<div class="fs-empty-hint">No matching titles found.</div>`;
+    return;
+  }
+  appendPosterCards(container, items, source, parentReactiveCard);
+}
+
+function createRequestRowElement(req) {
+  const item = { ...req, source: "seerr", key: `req:${req.requestId}` };
+  const jfId = resolveJellyfinId(item);
+  const badge = statusLabel(req.mediaStatus, jfId) || { text: "Requested", cls: "is-pending" };
+
+  const row = document.createElement("div");
+  row.className = "fs-req-row";
+  row.dataset.role = "request-row";
+
+  const posterHtml = req.posterUrl
+    ? `<img src="${esc(req.posterUrl)}" alt="${esc(req.title)}" />`
+    : `<div class="fs-poster-fallback">${esc(req.mediaType.toUpperCase())}</div>`;
+
+  row.innerHTML = `
+    <div class="fs-req-thumb">${posterHtml}</div>
+    <div class="fs-req-info">
+      <div class="fs-media-title">${esc(req.title)}${req.year ? ` (${esc(req.year)})` : ""}</div>
+      <div class="fs-media-meta">Requested by ${esc(req.requestedBy)} · ${req.mediaType === "tv" ? "Series" : "Movie"}${req.is4k ? " · 4K" : ""}</div>
+    </div>
+    <div class="fs-req-actions">
+      <span class="fs-badge ${badge.cls}">${esc(badge.text)}</span>
+      ${jfId ? `<button type="button" class="ui-btn ui-btn--sm is-accent" data-role="play-req">Play</button>` : ""}
+    </div>
+  `;
+
+  attachResilientImage(row.querySelector("img"), req.mediaType.toUpperCase());
+
+  row.addEventListener("pointerenter", () => {
+    if (req.posterUrl) {
+      getPosterColor(req.posterUrl).then((color) => {
+        const reqCard = document.getElementById("requestsCard");
+        if (color && row.matches(":hover") && reqCard) {
+          applyReactiveCardGlow(reqCard, color);
+        }
+      });
+    }
+  });
+
+  row.addEventListener("click", (e) => {
+    if (e.target.closest('[data-role="play-req"]')) {
+      e.stopPropagation();
+      playJellyfinItem(jfId);
+      return;
+    }
+    openMediaDetail(item);
+  });
+  return row;
+}
+
+function renderDockQueues() {
+  const cwList = document.getElementById("dockContinueList");
+  const cwCount = document.getElementById("dockContinueCount");
+  const cwSlice = state.continueWatching.slice(0, 5);
+  cwCount.textContent = String(state.continueWatching.length);
+
+  if (cwSlice.length === 0) {
+    cwList.innerHTML = `<div class="fs-empty-hint" style="padding: 6px 0;">Nothing in progress yet.</div>`;
+  } else {
+    cwList.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    for (const item of cwSlice) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fs-dock-item";
+      btn.dataset.role = "dock-cw-item";
+      const pct = Math.round(item.playedPercentage || 0);
+      btn.innerHTML = `
+        <div class="fs-dock-item-text">
+          <div class="fs-dock-item-title">${esc(item.title)}</div>
+          <div class="fs-dock-item-sub">${esc(item.subtitle || "Resume")} · ${pct}%</div>
+        </div>
+        <span class="ui-pill">Play</span>
+      `;
+      btn.addEventListener("click", () => playJellyfinItem(item.id));
+      frag.appendChild(btn);
+    }
+    cwList.appendChild(frag);
+  }
+
+  const reqList = document.getElementById("dockRequestsList");
+  const reqCount = document.getElementById("dockRequestsCount");
+  const reqSlice = state.requestItems.slice(0, 5);
+  reqCount.textContent = String(state.requestsTotal || state.requestItems.length);
+
+  if (reqSlice.length === 0) {
+    reqList.innerHTML = `<div class="fs-empty-hint" style="padding: 6px 0;">No Seerr requests loaded.</div>`;
+  } else {
+    reqList.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    for (const req of reqSlice) {
+      const item = { ...req, source: "seerr", key: `req:${req.requestId}` };
+      const jfId = resolveJellyfinId(item);
+      const badge = statusLabel(req.mediaStatus, jfId) || { text: "Pending", cls: "is-pending" };
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fs-dock-item";
+      btn.dataset.role = "dock-req-item";
+      btn.innerHTML = `
+        <div class="fs-dock-item-text">
+          <div class="fs-dock-item-title">${esc(req.title)}</div>
+          <div class="fs-dock-item-sub">${esc(req.requestedBy)}</div>
+        </div>
+        <span class="fs-badge ${badge.cls}">${jfId ? "Play" : esc(badge.text)}</span>
+      `;
+      btn.addEventListener("click", () => openMediaDetail(item));
+      frag.appendChild(btn);
+    }
+    reqList.appendChild(frag);
+  }
+}
+
+function selectInspectorItem(item) {
+  state.selectedItem = item;
+  document.querySelectorAll(".fs-media-card.is-selected").forEach((el) => el.classList.remove("is-selected"));
+  document.querySelectorAll(".fs-media-card").forEach((el) => {
+    if (el.dataset.itemKey === item.key) el.classList.add("is-selected");
+  });
+
+  const body = document.getElementById("inspectorBody");
+  const statusTag = document.getElementById("inspectorStatusTag");
+  const jfId = resolveJellyfinId(item);
+  const badge = statusLabel(item.mediaStatus, jfId);
+
+  statusTag.textContent = jfId
+    ? "IN JELLYFIN"
+    : badge
+    ? badge.text.toUpperCase()
+    : "NOT REQUESTED";
+
+  const posterHtml = item.posterUrl
+    ? `<img src="${esc(item.posterUrl)}" alt="${esc(item.title)}" />`
+    : `<div class="fs-poster-fallback">${esc(item.title)}</div>`;
+
+  const metaParts = [];
+  if (item.year) metaParts.push(item.year);
+  if (item.mediaType) metaParts.push(item.mediaType === "tv" ? "Series" : "Movie");
+  if (typeof item.rating === "number" && item.rating > 0) metaParts.push(`★ ${item.rating.toFixed(1)}`);
+
+  body.innerHTML = `
+    <div class="fs-inspector-hero">
+      <div class="fs-inspector-poster">${posterHtml}</div>
+      <div class="fs-inspector-meta">
+        <div class="fs-inspector-title">${esc(item.title)}</div>
+        <div class="fs-media-meta">${esc(metaParts.join(" · "))}</div>
+        <div class="fs-inspector-overview">${esc(item.overview || "No synopsis available.")}</div>
+      </div>
+    </div>
+    <div class="fs-inspector-actions" data-role="inspector-actions"></div>
+  `;
+
+  attachResilientImage(body.querySelector("img"), item.title);
+
+  if (item.posterUrl) {
+    const posterBox = body.querySelector(".fs-inspector-poster");
+    getPosterColor(item.posterUrl).then((color) => {
+      if (!color || state.selectedItem?.key !== item.key) return;
+      if (posterBox) {
+        posterBox.style.boxShadow = `0 6px 20px -4px color-mix(in srgb, ${color} 55%, transparent)`;
+      }
+      const activeCard = document.querySelector(`[data-pane="${state.activeView}"] .fs-reactive-card`);
+      if (activeCard) {
+        applyReactiveCardGlow(activeCard, color);
+      }
+    });
+  }
+
+  const actions = body.querySelector('[data-role="inspector-actions"]');
+
+  if (jfId) {
+    const btnPlay = document.createElement("button");
+    btnPlay.type = "button";
+    btnPlay.className = "ui-btn is-accent";
+    btnPlay.textContent = "Play Now";
+    btnPlay.addEventListener("click", () => playJellyfinItem(jfId));
+    actions.appendChild(btnPlay);
+
+    const btnMpv = document.createElement("button");
+    btnMpv.type = "button";
+    btnMpv.className = "ui-btn";
+    btnMpv.textContent = "Open in MPV";
+    btnMpv.addEventListener("click", async () => {
+      try {
+        const info = await invoke("jellyfin_playback_info", { itemId: jfId });
+        await invoke("open_in_mpv", {
+          streamUrl: info.directUrl,
+          title: info.title,
+          startSeconds: info.resumeSeconds || 0,
+        });
+        showToast(`Launched MPV: ${info.title}`, "ok");
+      } catch (err) {
+        showToast(String(err), "danger");
+      }
+    });
+    actions.appendChild(btnMpv);
+  } else if (item.tmdbId && state.seerrConnected) {
+    const canRequest = !item.mediaStatus || item.mediaStatus === 1;
+    const btnReq = document.createElement("button");
+    btnReq.type = "button";
+    btnReq.className = `ui-btn ${canRequest ? "is-accent" : ""}`;
+    btnReq.textContent = canRequest ? "Request HD" : badge?.text || "Requested";
+    btnReq.disabled = !canRequest;
+    if (canRequest) {
+      btnReq.addEventListener("click", () =>
+        runButtonAction(
+          btnReq,
+          async () => {
+            await invoke("seerr_request_media", {
+              mediaType: item.mediaType || "movie",
+              tmdbId: item.tmdbId,
+              is4k: false,
+            });
+            showToast(`Requested "${item.title}" on Seerr`, "ok");
+            await loadRequests(true);
+          },
+          { pendingLabel: "REQUESTING…", okLabel: "REQUESTED ✓" }
+        )
+      );
+    }
+    actions.appendChild(btnReq);
+  }
+}
+
+// ============================================================================
+// Paginated Data Loading + Infinite Scroll Sentinels
+// ============================================================================
+async function loadJellyfinHome() {
+  try {
+    const payload = await invoke("jellyfin_home");
+    state.jellyfinConnected = true;
+    state.continueWatching = payload.continueWatching || [];
+    state.tmdbMap = payload.tmdbMap || {};
+    updateTopbarTelemetry();
+    renderDockQueues();
+    await loadLibraryPage(true);
+  } catch (_) {
+    state.jellyfinConnected = false;
+    updateTopbarTelemetry();
+    document.getElementById("libraryCountTag").textContent = "NOT CONNECTED";
+    document.getElementById("libraryGrid").innerHTML =
+      `<div class="fs-empty-hint">Connect your Jellyfin server in Settings to browse and watch your library.</div>`;
+  }
+}
+
+async function loadLibraryPage(reset = false) {
+  if (state.librarySearchResults !== null) return;
+  if (!reset && (state.libraryLoadingMore || !state.libraryHasMore)) return;
+
+  const gen = reset ? ++state.libraryGen : state.libraryGen;
+  const startIndex = reset ? 0 : state.library.length;
+  state.libraryLoadingMore = true;
+  const sentinel = document.getElementById("librarySentinel");
+  if (sentinel) sentinel.textContent = "Loading…";
+
+  try {
+    const page = await invoke("jellyfin_library_page", {
+      mediaFilter: state.libraryFilter,
+      startIndex,
+      limit: LIB_PAGE_SIZE,
+    });
+    if (gen !== state.libraryGen) return;
+
+    state.jellyfinConnected = true;
+    state.libraryTotal = page.totalCount;
+    state.libraryHasMore = page.hasMore;
+
+    const grid = document.getElementById("libraryGrid");
+    const cardSection = document.getElementById("libraryCard");
+    if (reset) {
+      state.library = page.items || [];
+      renderFullPosterGrid(grid, state.library, "jellyfin");
+      const sc = document.getElementById("libraryScroll");
+      if (sc) sc.scrollTop = 0;
+    } else {
+      const added = page.items || [];
+      state.library.push(...added);
+      appendPosterCards(grid, added, "jellyfin", cardSection);
+    }
+
+    document.getElementById("libraryCountTag").textContent =
+      `${state.library.length} OF ${state.libraryTotal} TITLES`;
+  } catch (_) {
+    if (reset) {
+      state.libraryHasMore = false;
+    }
+  } finally {
+    if (gen === state.libraryGen) {
+      state.libraryLoadingMore = false;
+      if (sentinel) sentinel.textContent = state.libraryHasMore ? "" : "";
+    }
+  }
+}
+
+async function loadDiscover(reset = false) {
+  if (state.isDiscoverSearch) return;
+  if (!reset && (state.discoverLoadingMore || !state.discoverHasMore)) return;
+
+  const gen = reset ? ++state.discoverGen : state.discoverGen;
+  const nextPage = reset ? 1 : state.discoverPage + 1;
+  state.discoverLoadingMore = true;
+  const sentinel = document.getElementById("discoverSentinel");
+  if (sentinel) sentinel.textContent = "Loading…";
+
+  try {
+    const res = await invoke("seerr_discover", {
+      category: state.discoverCategory,
+      page: nextPage,
+    });
+    if (gen !== state.discoverGen) return;
+
+    state.seerrConnected = true;
+    state.discoverPage = res.page;
+    state.discoverHasMore = res.hasMore;
+    updateTopbarTelemetry();
+
+    const grid = document.getElementById("discoverGrid");
+    const cardSection = document.getElementById("discoverCard");
+    if (reset) {
+      state.discoverItems = res.items || [];
+      renderFullPosterGrid(grid, state.discoverItems, "seerr");
+      const sc = document.getElementById("discoverScroll");
+      if (sc) sc.scrollTop = 0;
+    } else {
+      const added = res.items || [];
+      state.discoverItems.push(...added);
+      appendPosterCards(grid, added, "seerr", cardSection);
+    }
+    document.getElementById("discoverTag").textContent =
+      `${state.discoverCategory.toUpperCase()} · ${state.discoverItems.length} LOADED`;
+  } catch (_) {
+    if (reset) {
+      state.seerrConnected = false;
+      updateTopbarTelemetry();
+      document.getElementById("discoverGrid").innerHTML =
+        `<div class="fs-empty-hint">Connect Seerr (Jellyseerr / Overseerr) in Settings to browse &amp; request titles.</div>`;
+    }
+  } finally {
+    if (gen === state.discoverGen) {
+      state.discoverLoadingMore = false;
+      if (sentinel) sentinel.textContent = "";
+    }
+  }
+}
+
+async function loadRequests(reset = false) {
+  if (!reset && (state.requestsLoadingMore || !state.requestsHasMore)) return;
+
+  const gen = reset ? ++state.requestsGen : state.requestsGen;
+  const skip = reset ? 0 : state.requestItems.length;
+  state.requestsLoadingMore = true;
+  const sentinel = document.getElementById("requestsSentinel");
+  if (sentinel) sentinel.textContent = "Loading…";
+
+  try {
+    const res = await invoke("seerr_requests", {
+      filter: state.requestsFilter,
+      skip,
+      take: REQ_PAGE_SIZE,
+    });
+    if (gen !== state.requestsGen) return;
+
+    state.seerrConnected = true;
+    state.requestsTotal = res.totalResults;
+    state.requestsHasMore = res.hasMore;
+    updateTopbarTelemetry();
+
+    const list = document.getElementById("requestsList");
+    if (reset) {
+      state.requestItems = res.items || [];
+      list.innerHTML = "";
+      if (state.requestItems.length === 0) {
+        list.innerHTML = `<div class="fs-empty-hint">No requests match this filter.</div>`;
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const r of state.requestItems) frag.appendChild(createRequestRowElement(r));
+        list.appendChild(frag);
+      }
+      const sc = document.getElementById("requestsScroll");
+      if (sc) sc.scrollTop = 0;
+      renderDockQueues();
+    } else {
+      const added = res.items || [];
+      state.requestItems.push(...added);
+      const frag = document.createDocumentFragment();
+      for (const r of added) frag.appendChild(createRequestRowElement(r));
+      list.appendChild(frag);
+    }
+
+    document.getElementById("requestsTag").textContent =
+      `${state.requestItems.length} OF ${state.requestsTotal} REQUESTS`;
+  } catch (_) {
+    if (reset) {
+      state.seerrConnected = false;
+      updateTopbarTelemetry();
+      document.getElementById("requestsList").innerHTML =
+        `<div class="fs-empty-hint">Connect Seerr in Settings to view your requested movies and shows.</div>`;
+    }
+  } finally {
+    if (gen === state.requestsGen) {
+      state.requestsLoadingMore = false;
+      if (sentinel) sentinel.textContent = "";
+    }
+  }
+}
+
+function setupInfiniteScrollSentinels() {
+  if (typeof IntersectionObserver === "undefined") return;
+
+  const bindSentinel = (scrollId, sentinelId, onMore) => {
+    const root = document.getElementById(scrollId);
+    const sentinel = document.getElementById(sentinelId);
+    if (!root || !sentinel) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          onMore();
+        }
+      },
+      { root, rootMargin: "320px" }
+    );
+    obs.observe(sentinel);
+  };
+
+  bindSentinel("libraryScroll", "librarySentinel", () => loadLibraryPage(false));
+  bindSentinel("discoverScroll", "discoverSentinel", () => loadDiscover(false));
+  bindSentinel("requestsScroll", "requestsSentinel", () => loadRequests(false));
+}
+
+// ============================================================================
+// Cinema HLS + Direct Video Player Engine (Quality, Audio, CC, Scrubber)
+// ============================================================================
+const videoEl = document.getElementById("videoEl");
+const playerStage = document.getElementById("playerStage");
+const playerEmpty = document.getElementById("playerEmpty");
+const timelineBar = document.getElementById("timelineBar");
+const timelineBuffer = document.getElementById("timelineBuffer");
+const timelineFill = document.getElementById("timelineFill");
+const timelineThumb = document.getElementById("timelineThumb");
+const timelineTooltip = document.getElementById("timelineTooltip");
+const timeReadout = document.getElementById("timeReadout");
+const ccPopover = document.getElementById("ccPopover");
+const gearPopover = document.getElementById("gearPopover");
+const captionLayer = document.getElementById("captionLayer");
+const captionText = document.getElementById("captionText");
+
+function getEffectiveDuration() {
+  const vd = videoEl.duration;
+  const metaDur = state.nowPlaying?.runtimeSeconds || 0;
+  if (Number.isFinite(vd) && vd > 1) {
+    if (metaDur > 60 && vd < metaDur * 0.5) return metaDur;
+    return vd;
+  }
+  return metaDur;
+}
+
+function revealPlayerControls() {
+  playerStage.classList.add("is-controls-visible");
+  playerStage.classList.remove("is-idle-cursor");
+  clearTimeout(state.controlsHideTimer);
+  if (!videoEl.paused && ccPopover.hidden && gearPopover.hidden) {
+    state.controlsHideTimer = setTimeout(() => {
+      if (!videoEl.paused && ccPopover.hidden && gearPopover.hidden && !state.isScrubbing) {
+        playerStage.classList.remove("is-controls-visible");
+        playerStage.classList.add("is-idle-cursor");
+      }
+    }, 2400);
+  }
+}
+
+function closePlayerPopovers() {
+  ccPopover.hidden = true;
+  gearPopover.hidden = true;
+  document.getElementById("btnCcMenu").classList.remove("is-active");
+  document.getElementById("btnGearMenu").classList.remove("is-active");
+}
+
+function updatePlayPauseUI() {
+  const isPlaying = !videoEl.paused && !videoEl.ended;
+  playerStage.classList.toggle("is-playing", isPlaying);
+  playerStage.classList.toggle("is-paused", !isPlaying);
+  if (!isPlaying) {
+    revealPlayerControls();
+  }
+}
+
+function updateVolumeUI() {
+  const muted = videoEl.muted || videoEl.volume === 0;
+  document.getElementById("volIconOn").hidden = muted;
+  document.getElementById("volIconMute").hidden = !muted;
+  const slider = document.getElementById("volumeSlider");
+  const pct = muted ? 0 : Math.round(videoEl.volume * 100);
+  slider.value = String(pct);
+  syncSliderFill(slider);
+}
+
+function updateCaptionsAtTime(curSec) {
+  if (state.selectedSubtitleIndex < 0 || state.vttCues.length === 0) {
+    captionLayer.hidden = true;
+    return;
+  }
+  const active = state.vttCues.filter((c) => curSec >= c.start && curSec <= c.end);
+  if (active.length === 0) {
+    captionLayer.hidden = true;
+  } else {
+    captionText.textContent = active.map((c) => c.text).join("\n");
+    captionLayer.hidden = false;
+  }
+}
+
+function updateTimelineUI() {
+  const cur = videoEl.currentTime || 0;
+  const dur = getEffectiveDuration();
+  timeReadout.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+
+  if (dur > 0 && !state.isScrubbing) {
+    const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
+    timelineFill.style.width = `${pct}%`;
+    timelineThumb.style.left = `${pct}%`;
+    timelineBar.setAttribute("aria-valuenow", String(Math.round(pct * 10)));
+  }
+
+  if (dur > 0 && videoEl.buffered && videoEl.buffered.length > 0) {
+    const bufEnd = videoEl.buffered.end(videoEl.buffered.length - 1);
+    const bufPct = Math.min(100, Math.max(0, (bufEnd / dur) * 100));
+    timelineBuffer.style.width = `${bufPct}%`;
+  }
+
+  updateCaptionsAtTime(cur);
+}
+
+async function destroyHlsAndSession() {
+  if (state.hls) {
+    try {
+      state.hls.destroy();
+    } catch (_) {}
+    state.hls = null;
+  }
+  if (state.nowPlaying?.playSessionId) {
+    const sid = state.nowPlaying.playSessionId;
+    state.nowPlaying.playSessionId = "";
+    try {
+      await invoke("jellyfin_stop_encoding", { playSessionId: sid });
+    } catch (_) {}
+  }
+}
+
+function reportProgress(eventType) {
+  const np = state.nowPlaying;
+  if (!np) return;
+  const now = Date.now();
+  if (eventType === "progress" && now - state.lastProgressSentAt < 15000) return;
+  state.lastProgressSentAt = now;
+  invoke("jellyfin_report_progress", {
+    itemId: np.itemId,
+    mediaSourceId: np.mediaSourceId,
+    positionSeconds: videoEl.currentTime || 0,
+    isPaused: videoEl.paused,
+    event: eventType,
+  }).catch(() => {});
+}
+
+async function applySubtitleTrack(subIdx) {
+  const np = state.nowPlaying;
+  if (!np) return;
+  state.selectedSubtitleIndex = subIdx;
+  document.getElementById("btnCcMenu").classList.toggle("has-cc-on", subIdx >= 0);
+
+  if (subIdx < 0) {
+    state.vttCues = [];
+    captionLayer.hidden = true;
+    if (state.burnedSubtitleIndex !== null) {
+      state.burnedSubtitleIndex = null;
+      await reloadCurrentStream(videoEl.currentTime || 0, !videoEl.paused);
+    }
+    return;
+  }
+
+  state.lastRememberedSubtitleIndex = subIdx;
+  const track = (np.subtitleTracks || []).find((t) => t.index === subIdx);
+  if (!track) return;
+
+  if (track.isText) {
+    if (state.burnedSubtitleIndex !== null) {
+      state.burnedSubtitleIndex = null;
+      await reloadCurrentStream(videoEl.currentTime || 0, !videoEl.paused);
+    }
+    try {
+      const vtt = await invoke("jellyfin_fetch_subtitle_vtt", {
+        itemId: np.itemId,
+        mediaSourceId: np.mediaSourceId,
+        subtitleIndex: subIdx,
+      });
+      state.vttCues = parseWebVtt(vtt);
+      updateCaptionsAtTime(videoEl.currentTime || 0);
+      showToast(`Subtitles: ${track.label}`, "ok");
+    } catch (err) {
+      showToast(`Failed to load subtitles: ${err}`, "danger");
+    }
+  } else {
+    state.vttCues = [];
+    captionLayer.hidden = true;
+    state.burnedSubtitleIndex = subIdx;
+    showToast(`Burning in ${track.label} subtitles…`, "ok");
+    await reloadCurrentStream(videoEl.currentTime || 0, !videoEl.paused);
+  }
+}
+
+function renderCcPopover() {
+  const np = state.nowPlaying;
+  const tracks = np?.subtitleTracks || [];
+  ccPopover.innerHTML = `<div class="fs-pop-heading">Closed Captions</div>`;
+
+  const addOpt = (label, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const selected = state.selectedSubtitleIndex === idx;
+    btn.className = `fs-pop-opt${selected ? " is-selected" : ""}`;
+    btn.innerHTML = `<span>${esc(label)}</span><span class="fs-pop-check">${selected ? "✓" : ""}</span>`;
+    btn.addEventListener("click", async () => {
+      closePlayerPopovers();
+      await applySubtitleTrack(idx);
+    });
+    ccPopover.appendChild(btn);
+  };
+
+  addOpt("Off", -1);
+  if (tracks.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "fs-empty-hint";
+    empty.style.padding = "8px";
+    empty.textContent = "No subtitle tracks on this media.";
+    ccPopover.appendChild(empty);
+  } else {
+    for (const t of tracks) {
+      const tag = t.isText ? "" : " · Burn-in";
+      addOpt(`${t.label}${tag}`, t.index);
+    }
+  }
+}
+
+function renderGearPopover() {
+  const np = state.nowPlaying;
+  gearPopover.innerHTML = "";
+
+  const qHead = document.createElement("div");
+  qHead.className = "fs-pop-heading";
+  qHead.textContent = "Video Quality";
+  gearPopover.appendChild(qHead);
+
+  for (const tier of QUALITY_TIERS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const selected = state.qualityId === tier.id;
+    btn.className = `fs-pop-opt${selected ? " is-selected" : ""}`;
+    btn.innerHTML = `<span>${esc(tier.label)}</span><span class="fs-pop-check">${selected ? "✓" : ""}</span>`;
+    btn.addEventListener("click", async () => {
+      if (state.qualityId === tier.id) {
+        closePlayerPopovers();
+        return;
+      }
+      state.qualityId = tier.id;
+      document.getElementById("qualityBadgeText").textContent = tier.badge;
+      closePlayerPopovers();
+      await reloadCurrentStream(videoEl.currentTime || 0, !videoEl.paused);
+    });
+    gearPopover.appendChild(btn);
+  }
+
+  const audioTracks = np?.audioTracks || [];
+  if (audioTracks.length > 0) {
+    const sep = document.createElement("hr");
+    sep.className = "fs-pop-sep";
+    gearPopover.appendChild(sep);
+
+    const aHead = document.createElement("div");
+    aHead.className = "fs-pop-heading";
+    aHead.textContent = "Audio Track";
+    gearPopover.appendChild(aHead);
+
+    for (const a of audioTracks) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const selected = state.selectedAudioIndex === a.index;
+      btn.className = `fs-pop-opt${selected ? " is-selected" : ""}`;
+      btn.innerHTML = `<span>${esc(a.label)}</span><span class="fs-pop-check">${selected ? "✓" : ""}</span>`;
+      btn.addEventListener("click", async () => {
+        if (state.selectedAudioIndex === a.index) {
+          closePlayerPopovers();
+          return;
+        }
+        state.selectedAudioIndex = a.index;
+        closePlayerPopovers();
+        showToast(`Audio: ${a.label}`, "ok");
+        await reloadCurrentStream(videoEl.currentTime || 0, !videoEl.paused);
+      });
+      gearPopover.appendChild(btn);
+    }
+  }
+
+  const sep2 = document.createElement("hr");
+  sep2.className = "fs-pop-sep";
+  gearPopover.appendChild(sep2);
+
+  const sHead = document.createElement("div");
+  sHead.className = "fs-pop-heading";
+  sHead.textContent = "Playback Speed";
+  gearPopover.appendChild(sHead);
+
+  for (const spd of PLAYBACK_SPEEDS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const selected = state.playbackSpeed === spd;
+    btn.className = `fs-pop-opt${selected ? " is-selected" : ""}`;
+    btn.innerHTML = `<span>${spd === 1 ? "1× (Normal)" : `${spd}×`}</span><span class="fs-pop-check">${selected ? "✓" : ""}</span>`;
+    btn.addEventListener("click", () => {
+      state.playbackSpeed = spd;
+      videoEl.playbackRate = spd;
+      closePlayerPopovers();
+    });
+    gearPopover.appendChild(btn);
+  }
+}
+
+function attachMediaSource(info, startAtSeconds, autoPlay) {
+  videoEl.poster = info.backdropUrl || info.posterUrl || "";
+
+  const onReady = () => {
+    videoEl.playbackRate = state.playbackSpeed;
+    const dur = getEffectiveDuration();
+    if (startAtSeconds > 2 && (dur === 0 || startAtSeconds < dur - 10)) {
+      try {
+        videoEl.currentTime = startAtSeconds;
+      } catch (_) {}
+    }
+    updateTimelineUI();
+    if (autoPlay) {
+      videoEl
+        .play()
+        .then(() => updatePlayPauseUI())
+        .catch(() => updatePlayPauseUI());
+    }
+    reportProgress("start");
+  };
+
+  if (info.isHls && window.Hls?.isSupported()) {
+    const hls = new window.Hls({
+      enableWorker: true,
+      backBufferLength: 60,
+      maxBufferLength: 30,
+      startPosition: startAtSeconds > 2 ? startAtSeconds : -1,
+    });
+    state.hls = hls;
+    hls.loadSource(info.streamUrl);
+    hls.attachMedia(videoEl);
+    hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+      videoEl.playbackRate = state.playbackSpeed;
+      updateTimelineUI();
+      if (autoPlay) {
+        videoEl
+          .play()
+          .then(() => updatePlayPauseUI())
+          .catch(() => updatePlayPauseUI());
+      }
+      reportProgress("start");
+    });
+    hls.on(window.Hls.Events.ERROR, (_ev, data) => {
+      if (data?.fatal) {
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+          hls.startLoad();
+        } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        } else {
+          showToast("Stream error — try switching Quality or Open in MPV", "warn");
+        }
+      }
+    });
+  } else {
+    videoEl.src = info.streamUrl;
+    videoEl.addEventListener("loadedmetadata", onReady, { once: true });
+  }
+}
+
+async function reloadCurrentStream(seekSeconds, shouldPlay) {
+  const np = state.nowPlaying;
+  if (!np) return;
+  const itemId = np.itemId;
+  const tier = QUALITY_TIERS.find((t) => t.id === state.qualityId) || QUALITY_TIERS[0];
+
+  videoEl.pause();
+  await destroyHlsAndSession();
+  videoEl.removeAttribute("src");
+  videoEl.load();
+  updatePlayPauseUI();
+
+  try {
+    const info = await invoke("jellyfin_playback_info", {
+      itemId,
+      maxBitrateBps: tier.bps,
+      audioStreamIndex: state.selectedAudioIndex,
+      burnSubtitleIndex: state.burnedSubtitleIndex,
+      forceTranscode: tier.forceTranscode,
+    });
+    state.nowPlaying = info;
+    document.getElementById("playerSubtitle").textContent = [info.subtitle, info.playModeLabel]
+      .filter(Boolean)
+      .join(" · ");
+    attachMediaSource(info, seekSeconds, shouldPlay);
+  } catch (err) {
+    showToast(`Stream switch failed: ${err}`, "danger");
+  }
+}
+
+async function playJellyfinItem(itemId) {
+  try {
+    if (state.nowPlaying) {
+      reportProgress("stop");
+      await destroyHlsAndSession();
+    }
+    closePlayerPopovers();
+    state.vttCues = [];
+    state.selectedSubtitleIndex = -1;
+    state.burnedSubtitleIndex = null;
+    state.selectedAudioIndex = null;
+    captionLayer.hidden = true;
+    document.getElementById("btnCcMenu").classList.remove("has-cc-on");
+
+    const tier = QUALITY_TIERS.find((t) => t.id === state.qualityId) || QUALITY_TIERS[0];
+    const info = await invoke("jellyfin_playback_info", {
+      itemId,
+      maxBitrateBps: tier.bps,
+      audioStreamIndex: null,
+      burnSubtitleIndex: null,
+      forceTranscode: tier.forceTranscode,
+    });
+
+    state.nowPlaying = info;
+    state.selectedAudioIndex = info.selectedAudioIndex ?? null;
+
+    document.getElementById("playerTitle").textContent = info.title;
+    document.getElementById("playerSubtitle").textContent = [info.subtitle, info.playModeLabel]
+      .filter(Boolean)
+      .join(" · ");
+    document.getElementById("qualityBadgeText").textContent = tier.badge;
+
+    playerEmpty.hidden = true;
+    playerStage.classList.add("has-media");
+    revealPlayerControls();
+
+    const startAt =
+      info.resumeSeconds > 10 && info.resumeSeconds < (info.runtimeSeconds || Infinity) - 30
+        ? info.resumeSeconds
+        : 0;
+    attachMediaSource(info, startAt, true);
+
+    if (typeof info.selectedSubtitleIndex === "number" && info.selectedSubtitleIndex >= 0) {
+      applySubtitleTrack(info.selectedSubtitleIndex).catch(() => {});
+    }
+
+    if (state.windowMode === "full") {
+      selectView("player", { preserveHistory: true });
+    }
+  } catch (err) {
+    showToast(`Playback error: ${err}`, "danger");
+  }
+}
+
+async function openCurrentInMpv() {
+  const np = state.nowPlaying;
+  if (!np) return;
+  try {
+    const pos = videoEl.currentTime || np.resumeSeconds || 0;
+    videoEl.pause();
+    updatePlayPauseUI();
+    await invoke("open_in_mpv", {
+      streamUrl: np.directUrl,
+      title: np.title,
+      startSeconds: pos,
+    });
+    showToast(`Opened "${np.title}" in MPV`, "ok");
+  } catch (err) {
+    showToast(String(err), "danger");
+  }
+}
+
+// ============================================================================
+// Settings Form Hydration
+// ============================================================================
+function hydrateSettingsForm(cfg) {
+  document.getElementById("inpJellyfinUrl").value = cfg.servers.jellyfinUrl || "";
+  document.getElementById("inpJellyfinUser").value = cfg.servers.jellyfinUsername || "";
+  document.getElementById("inpJellyfinToken").value = cfg.servers.jellyfinToken || "";
+  document.getElementById("inpSeerrUrl").value = cfg.servers.seerrUrl || "";
+  document.getElementById("inpSeerrUser").value = cfg.servers.seerrUser || cfg.servers.jellyfinUsername || "";
+  document.getElementById("inpSeerrKey").value = cfg.servers.seerrApiKey || "";
+  document.getElementById("inpMpvPath").value = cfg.servers.mpvPath || "mpv";
+
+  const swSync = document.getElementById("swSyncProgress");
+  swSync.classList.toggle("on", !!cfg.ui.reportWatchProgress);
+  swSync.setAttribute("aria-checked", String(!!cfg.ui.reportWatchProgress));
+
+  document.getElementById("jellyfinStatusDesc").textContent = cfg.servers.jellyfinToken
+    ? `Signed in as ${cfg.servers.jellyfinUsername || "User"}`
+    : "Not signed in";
+  document.getElementById("seerrStatusDesc").textContent = cfg.servers.seerrCookie
+    ? `Signed in as ${cfg.servers.seerrUser || "User"}`
+    : cfg.servers.seerrApiKey
+    ? `API Key configured (${cfg.servers.seerrUrl})`
+    : "Not signed in";
+}
+
+function collectServerForm() {
+  return {
+    jellyfinUrl: document.getElementById("inpJellyfinUrl").value.trim(),
+    jellyfinToken: document.getElementById("inpJellyfinToken").value.trim(),
+    jellyfinUserId: state.config?.servers?.jellyfinUserId || "",
+    jellyfinUsername: document.getElementById("inpJellyfinUser").value.trim(),
+    seerrUrl: document.getElementById("inpSeerrUrl").value.trim(),
+    seerrApiKey: document.getElementById("inpSeerrKey").value.trim(),
+    seerrCookie: state.config?.servers?.seerrCookie || "",
+    seerrUser: document.getElementById("inpSeerrUser").value.trim() || state.config?.servers?.seerrUser || "",
+    mpvPath: document.getElementById("inpMpvPath").value.trim() || "mpv",
+    maxBitrateMbps: state.config?.servers?.maxBitrateMbps || 20,
+  };
+}
+
+// ============================================================================
+// Boot Sequence (Mandatory 5 Design-System Initializers)
+// ============================================================================
+async function boot() {
+  const initialTheme = initStudioThemes();
+  const themeSelect = document.getElementById("themeSelect");
+  for (const t of getVisibleThemes()) {
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    opt.textContent = t.name;
+    themeSelect.appendChild(opt);
+  }
+  themeSelect.value = initialTheme;
+
+  initCustomSelects();
+  initCustomColorPickers();
+  initRangeScrollWheel();
+  initStudioMicroInteractions();
+  setupInfiniteScrollSentinels();
+
+  themeSelect.addEventListener("change", () => {
+    applyStudioTheme(themeSelect.value);
+    if (state.config) {
+      state.config.ui.theme = themeSelect.value;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  });
+
+  // Topbar navigation & Detail Back button
+  document.querySelectorAll("#mainNav .ui-nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => selectView(btn.dataset.view));
+  });
+  document.getElementById("btnDetailBack").addEventListener("click", goBackFromDetail);
+
+  document.getElementById("btnPin").addEventListener("click", togglePin);
+  document.getElementById("btnCompactPin").addEventListener("click", togglePin);
+  document.getElementById("btnCompact").addEventListener("click", () => setWindowMode("compact"));
+  document.getElementById("btnPlayerMini").addEventListener("click", () => setWindowMode("compact"));
+  document.getElementById("btnExpandFull").addEventListener("click", () => setWindowMode("full"));
+
+  document.getElementById("btnMin").addEventListener("click", () => invoke("minimize_window").catch(() => {}));
+  document.getElementById("btnMax").addEventListener("click", () => invoke("toggle_maximize_window").catch(() => {}));
+  document.getElementById("btnClose").addEventListener("click", () => {
+    destroyHlsAndSession();
+    invoke("close_window").catch(() => {});
+  });
+  document.getElementById("btnCompactClose").addEventListener("click", () => {
+    destroyHlsAndSession();
+    invoke("close_window").catch(() => {});
+  });
+
+  // Segmented filters (server-paginated!)
+  document.querySelectorAll("#libraryFilterSeg .ui-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#libraryFilterSeg .ui-seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.libraryFilter = btn.dataset.filter;
+      state.librarySearchResults = null;
+      document.getElementById("librarySearchInput").value = "";
+      document.getElementById("btnLibrarySearchClear").hidden = true;
+      loadLibraryPage(true);
+    });
+  });
+
+  document.querySelectorAll("#discoverCatSeg .ui-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#discoverCatSeg .ui-seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.discoverCategory = btn.dataset.cat;
+      state.isDiscoverSearch = false;
+      document.getElementById("seerrSearchInput").value = "";
+      document.getElementById("btnSeerrSearchClear").hidden = true;
+      loadDiscover(true);
+    });
+  });
+
+  document.querySelectorAll("#requestsFilterSeg .ui-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#requestsFilterSeg .ui-seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.requestsFilter = btn.dataset.filter;
+      loadRequests(true);
+    });
+  });
+
+  // Refresh & Search capsules
+  document.getElementById("btnRefreshLibrary").addEventListener("click", (e) =>
+    runButtonAction(e.currentTarget, loadJellyfinHome, { pendingLabel: "SYNCING…", okLabel: "SYNCED ✓" })
+  );
+  document.getElementById("btnRefreshDiscover").addEventListener("click", (e) =>
+    runButtonAction(e.currentTarget, () => {
+      state.isDiscoverSearch = false;
+      return loadDiscover(true);
+    }, { pendingLabel: "LOADING…", okLabel: "UPDATED ✓" })
+  );
+  document.getElementById("btnRefreshRequests").addEventListener("click", (e) =>
+    runButtonAction(e.currentTarget, () => loadRequests(true), { pendingLabel: "LOADING…", okLabel: "UPDATED ✓" })
+  );
+
+  const libInput = document.getElementById("librarySearchInput");
+  const libClear = document.getElementById("btnLibrarySearchClear");
+  let libDebounce = null;
+  libInput.addEventListener("input", () => {
+    const q = libInput.value.trim();
+    state.libraryQuery = q;
+    libClear.hidden = q.length === 0;
+    clearTimeout(libDebounce);
+
+    if (!q) {
+      state.librarySearchResults = null;
+      renderFullPosterGrid(document.getElementById("libraryGrid"), state.library, "jellyfin");
+      document.getElementById("libraryCountTag").textContent =
+        `${state.library.length} OF ${state.libraryTotal} TITLES`;
+      return;
+    }
+
+    // Instant local filter across loaded cards first
+    const localFiltered = state.library.filter((it) => it.title.toLowerCase().includes(q.toLowerCase()));
+    renderFullPosterGrid(document.getElementById("libraryGrid"), localFiltered, "jellyfin");
+
+    if (q.length >= 2 && state.jellyfinConnected) {
+      libDebounce = setTimeout(async () => {
+        try {
+          const items = await invoke("jellyfin_search", { query: q });
+          if (libInput.value.trim() === q) {
+            state.librarySearchResults = items;
+            renderFullPosterGrid(document.getElementById("libraryGrid"), items, "jellyfin");
+            document.getElementById("libraryCountTag").textContent = `${items.length} MATCHES`;
+          }
+        } catch (_) {}
+      }, 280);
+    }
+  });
+  libClear.addEventListener("click", () => {
+    libInput.value = "";
+    state.libraryQuery = "";
+    state.librarySearchResults = null;
+    libClear.hidden = true;
+    renderFullPosterGrid(document.getElementById("libraryGrid"), state.library, "jellyfin");
+    document.getElementById("libraryCountTag").textContent =
+      `${state.library.length} OF ${state.libraryTotal} TITLES`;
+    libInput.focus();
+  });
+
+  const seerrInput = document.getElementById("seerrSearchInput");
+  const seerrClear = document.getElementById("btnSeerrSearchClear");
+  let seerrDebounce = null;
+  seerrInput.addEventListener("input", () => {
+    const q = seerrInput.value.trim();
+    seerrClear.hidden = q.length === 0;
+    clearTimeout(seerrDebounce);
+    if (!q) {
+      state.isDiscoverSearch = false;
+      loadDiscover(true);
+      return;
+    }
+    if (q.length >= 2 && state.seerrConnected) {
+      state.isDiscoverSearch = true;
+      seerrDebounce = setTimeout(async () => {
+        try {
+          const items = await invoke("seerr_search", { query: q });
+          if (seerrInput.value.trim() === q) {
+            state.discoverItems = items;
+            state.discoverHasMore = false;
+            renderFullPosterGrid(document.getElementById("discoverGrid"), items, "seerr");
+            document.getElementById("discoverTag").textContent = `${items.length} RESULTS`;
+          }
+        } catch (_) {}
+      }, 300);
+    }
+  });
+  seerrClear.addEventListener("click", () => {
+    seerrInput.value = "";
+    seerrClear.hidden = true;
+    state.isDiscoverSearch = false;
+    loadDiscover(true);
+    seerrInput.focus();
+  });
+
+  // Cinema Player Controls
+  const togglePlay = () => {
+    if (!state.nowPlaying) return;
+    if (videoEl.paused || videoEl.ended) {
+      videoEl
+        .play()
+        .then(() => updatePlayPauseUI())
+        .catch(() => updatePlayPauseUI());
+    } else {
+      videoEl.pause();
+      updatePlayPauseUI();
+    }
+  };
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      playerStage.requestFullscreen?.().catch(() => {});
+    }
+  };
+
+  const toggleMute = () => {
+    if (videoEl.muted || videoEl.volume === 0) {
+      videoEl.muted = false;
+      videoEl.volume = state.lastVolumeBeforeMute > 0.05 ? state.lastVolumeBeforeMute : 1;
+    } else {
+      state.lastVolumeBeforeMute = videoEl.volume;
+      videoEl.muted = true;
+    }
+    updateVolumeUI();
+  };
+
+  const skipBy = (deltaSec) => {
+    if (!state.nowPlaying) return;
+    const dur = getEffectiveDuration();
+    const target = Math.max(0, Math.min(dur || Infinity, (videoEl.currentTime || 0) + deltaSec));
+    videoEl.currentTime = target;
+    updateTimelineUI();
+    revealPlayerControls();
+  };
+
+  document.getElementById("btnBarPlayPause").addEventListener("click", togglePlay);
+  document.getElementById("btnCenterPlayPause").addEventListener("click", (e) => {
+    e.stopPropagation();
+    togglePlay();
+  });
+  document.getElementById("btnCenterBack").addEventListener("click", (e) => {
+    e.stopPropagation();
+    skipBy(-10);
+  });
+  document.getElementById("btnCenterFwd").addEventListener("click", (e) => {
+    e.stopPropagation();
+    skipBy(30);
+  });
+  document.getElementById("btnSkipBack").addEventListener("click", () => skipBy(-10));
+  document.getElementById("btnSkipFwd").addEventListener("click", () => skipBy(30));
+  document.getElementById("btnMute").addEventListener("click", toggleMute);
+  document.getElementById("btnPlayerMpv").addEventListener("click", openCurrentInMpv);
+  document.getElementById("btnCompactMpv").addEventListener("click", openCurrentInMpv);
+  document.getElementById("btnPlayerFullscreen").addEventListener("click", toggleFullscreen);
+
+  let clickTimer = null;
+  videoEl.addEventListener("click", () => {
+    if (!ccPopover.hidden || !gearPopover.hidden) {
+      closePlayerPopovers();
+      return;
+    }
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(() => {
+      togglePlay();
+    }, 190);
+  });
+  videoEl.addEventListener("dblclick", () => {
+    clearTimeout(clickTimer);
+    toggleFullscreen();
+  });
+
+  playerStage.addEventListener("mousemove", revealPlayerControls);
+  playerStage.addEventListener("mouseleave", () => {
+    if (!videoEl.paused && ccPopover.hidden && gearPopover.hidden && !state.isScrubbing) {
+      playerStage.classList.remove("is-controls-visible");
+    }
+  });
+
+  document.getElementById("btnCcMenu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const willOpen = ccPopover.hidden;
+    closePlayerPopovers();
+    if (willOpen) {
+      renderCcPopover();
+      ccPopover.hidden = false;
+      e.currentTarget.classList.add("is-active");
+      clearTimeout(state.controlsHideTimer);
+    }
+  });
+
+  document.getElementById("btnGearMenu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const willOpen = gearPopover.hidden;
+    closePlayerPopovers();
+    if (willOpen) {
+      renderGearPopover();
+      gearPopover.hidden = false;
+      e.currentTarget.classList.add("is-active");
+      clearTimeout(state.controlsHideTimer);
+    }
+  });
+
+  // Scrubber timeline
+  const ratioFromPointer = (clientX) => {
+    const rect = timelineBar.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  };
+
+  timelineBar.addEventListener("mousemove", (e) => {
+    const dur = getEffectiveDuration();
+    if (dur <= 0) return;
+    const ratio = ratioFromPointer(e.clientX);
+    timelineTooltip.hidden = false;
+    timelineTooltip.style.left = `${ratio * 100}%`;
+    timelineTooltip.textContent = fmtTime(ratio * dur);
+    if (state.isScrubbing) {
+      timelineFill.style.width = `${ratio * 100}%`;
+      timelineThumb.style.left = `${ratio * 100}%`;
+    }
+  });
+
+  timelineBar.addEventListener("mouseleave", () => {
+    if (!state.isScrubbing) timelineTooltip.hidden = true;
+  });
+
+  timelineBar.addEventListener("pointerdown", (e) => {
+    const dur = getEffectiveDuration();
+    if (dur <= 0) return;
+    state.isScrubbing = true;
+    timelineBar.classList.add("is-dragging");
+    timelineBar.setPointerCapture(e.pointerId);
+    const ratio = ratioFromPointer(e.clientX);
+    timelineFill.style.width = `${ratio * 100}%`;
+    timelineThumb.style.left = `${ratio * 100}%`;
+  });
+
+  timelineBar.addEventListener("pointermove", (e) => {
+    if (!state.isScrubbing) return;
+    const dur = getEffectiveDuration();
+    if (dur <= 0) return;
+    const ratio = ratioFromPointer(e.clientX);
+    timelineFill.style.width = `${ratio * 100}%`;
+    timelineThumb.style.left = `${ratio * 100}%`;
+    timelineTooltip.hidden = false;
+    timelineTooltip.style.left = `${ratio * 100}%`;
+    timelineTooltip.textContent = fmtTime(ratio * dur);
+    timeReadout.textContent = `${fmtTime(ratio * dur)} / ${fmtTime(dur)}`;
+  });
+
+  const finishScrub = (e) => {
+    if (!state.isScrubbing) return;
+    state.isScrubbing = false;
+    timelineBar.classList.remove("is-dragging");
+    timelineTooltip.hidden = true;
+    const dur = getEffectiveDuration();
+    if (dur > 0) {
+      const ratio = ratioFromPointer(e.clientX);
+      videoEl.currentTime = ratio * dur;
+      updateTimelineUI();
+      reportProgress("progress");
+    }
+  };
+  timelineBar.addEventListener("pointerup", finishScrub);
+  timelineBar.addEventListener("pointercancel", finishScrub);
+
+  const volumeSlider = document.getElementById("volumeSlider");
+  volumeSlider.addEventListener("input", () => {
+    const v = Number(volumeSlider.value) / 100;
+    videoEl.muted = v === 0;
+    videoEl.volume = v;
+    if (v > 0) state.lastVolumeBeforeMute = v;
+    updateVolumeUI();
+  });
+  updateVolumeUI();
+
+  // Keyboard shortcuts
+  document.addEventListener("keydown", (e) => {
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+    if (state.activeView === "detail" && state.windowMode === "full" && (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft"))) {
+      e.preventDefault();
+      goBackFromDetail();
+      return;
+    }
+
+    const playerVisible = state.windowMode === "compact" || state.activeView === "player";
+    if (!playerVisible || !state.nowPlaying) return;
+
+    if (e.code === "Space" || e.key === "k" || e.key === "K") {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === "ArrowLeft" || e.key === "j" || e.key === "J") {
+      e.preventDefault();
+      skipBy(-10);
+    } else if (e.key === "ArrowRight" || e.key === "l" || e.key === "L") {
+      e.preventDefault();
+      skipBy(10);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      videoEl.muted = false;
+      videoEl.volume = Math.min(1, videoEl.volume + 0.05);
+      updateVolumeUI();
+      revealPlayerControls();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      videoEl.volume = Math.max(0, videoEl.volume - 0.05);
+      updateVolumeUI();
+      revealPlayerControls();
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      toggleFullscreen();
+    } else if (e.key === "m" || e.key === "M") {
+      e.preventDefault();
+      toggleMute();
+      revealPlayerControls();
+    } else if (e.key === "c" || e.key === "C") {
+      e.preventDefault();
+      const tracks = state.nowPlaying?.subtitleTracks || [];
+      if (state.selectedSubtitleIndex >= 0) {
+        applySubtitleTrack(-1);
+      } else if (tracks.length > 0) {
+        const pick = state.lastRememberedSubtitleIndex ?? tracks[0].index;
+        applySubtitleTrack(pick);
+      }
+    } else if (e.key === "Escape") {
+      closePlayerPopovers();
+    }
+  });
+
+  // Comprehensive video playback state listeners so Play <-> Pause SVG always stays in sync
+  for (const evName of ["play", "playing", "pause", "ended", "loadeddata"]) {
+    videoEl.addEventListener(evName, () => {
+      updatePlayPauseUI();
+      if (evName === "play" || evName === "playing") {
+        revealPlayerControls();
+        reportProgress("progress");
+      } else if (evName === "pause") {
+        reportProgress("progress");
+      } else if (evName === "ended") {
+        reportProgress("stop");
+      }
+    });
+  }
+  videoEl.addEventListener("timeupdate", () => {
+    updateTimelineUI();
+    reportProgress("progress");
+  });
+  videoEl.addEventListener("progress", updateTimelineUI);
+  videoEl.addEventListener("durationchange", updateTimelineUI);
+
+  // Settings Actions
+  document.getElementById("btnSignInJellyfin").addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    runButtonAction(
+      btn,
+      async () => {
+        const url = document.getElementById("inpJellyfinUrl").value.trim();
+        const username = document.getElementById("inpJellyfinUser").value.trim();
+        const password = document.getElementById("inpJellyfinPass").value;
+        const res = await invoke("jellyfin_sign_in", { url, username, password });
+        document.getElementById("inpJellyfinToken").value = res.accessToken;
+        document.getElementById("inpJellyfinPass").value = "";
+        document.getElementById("jellyfinStatusDesc").textContent = `Connected to ${res.serverName} as ${res.username}`;
+        state.config = await invoke("get_app_config");
+        showToast(`Signed in to ${res.serverName}`, "ok");
+        await loadJellyfinHome();
+      },
+      { pendingLabel: "SIGNING IN…", okLabel: "SIGNED IN ✓" }
+    );
+  });
+
+  document.getElementById("btnTestJellyfin").addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    runButtonAction(
+      btn,
+      async () => {
+        await invoke("save_server_config", { servers: collectServerForm() });
+        const st = await invoke("jellyfin_test");
+        document.getElementById("jellyfinStatusDesc").textContent = `${st.serverName} v${st.version}`;
+        showToast(`Jellyfin OK: ${st.serverName}`, "ok");
+      },
+      { pendingLabel: "TESTING…", okLabel: "ONLINE ✓" }
+    );
+  });
+
+  document.getElementById("btnSignInSeerr").addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    runButtonAction(
+      btn,
+      async () => {
+        const url = document.getElementById("inpSeerrUrl").value.trim();
+        const username =
+          document.getElementById("inpSeerrUser").value.trim() ||
+          document.getElementById("inpJellyfinUser").value.trim();
+        const password = document.getElementById("inpSeerrPass").value;
+        const res = await invoke("seerr_sign_in", { url, username, password });
+        document.getElementById("inpSeerrPass").value = "";
+        document.getElementById("seerrStatusDesc").textContent = `Signed in as ${res.displayName}`;
+        state.config = await invoke("get_app_config");
+        state.seerrConnected = true;
+        updateTopbarTelemetry();
+        showToast(`Signed in to Seerr as ${res.displayName}`, "ok");
+        await Promise.all([loadDiscover(true), loadRequests(true)]);
+      },
+      { pendingLabel: "SIGNING IN…", okLabel: "SIGNED IN ✓" }
+    );
+  });
+
+  document.getElementById("btnTestSeerr").addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    runButtonAction(
+      btn,
+      async () => {
+        await invoke("save_server_config", { servers: collectServerForm() });
+        const st = await invoke("seerr_test");
+        const ver = st.version ? ` v${st.version}` : "";
+        document.getElementById("seerrStatusDesc").textContent = `Connected${ver}${st.user ? ` · ${st.user}` : ""}`;
+        state.seerrConnected = true;
+        updateTopbarTelemetry();
+        showToast(`Seerr OK${ver}`, "ok");
+        await Promise.all([loadDiscover(true), loadRequests(true)]);
+      },
+      { pendingLabel: "TESTING…", okLabel: "ONLINE ✓" }
+    );
+  });
+
+  document.getElementById("btnSaveServers").addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    runButtonAction(
+      btn,
+      async () => {
+        state.config = await invoke("save_server_config", { servers: collectServerForm() });
+        hydrateSettingsForm(state.config);
+        showToast("Server settings saved", "ok");
+        await Promise.allSettled([loadJellyfinHome(), loadDiscover(true), loadRequests(true)]);
+      },
+      { pendingLabel: "SAVING…", okLabel: "SAVED ✓" }
+    );
+  });
+
+  document.getElementById("swSyncProgress").addEventListener("click", (e) => {
+    const sw = e.currentTarget;
+    const on = sw.classList.toggle("on");
+    sw.setAttribute("aria-checked", String(on));
+    if (state.config) {
+      state.config.ui.reportWatchProgress = on;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    invoke("set_ui_surface_active", { active: !document.hidden }).catch(() => {});
+  });
+
+  if (tauriEvent?.listen) {
+    tauriEvent.listen("window-state-changed", (ev) => {
+      const p = ev.payload;
+      if (!p) return;
+      const shell = document.getElementById("appShell");
+      shell.classList.toggle("is-maximized", !!p.maximized);
+      shell.classList.toggle("is-fullscreen", !!p.fullscreen);
+      shell.classList.toggle("is-snapped", !!p.snapped);
+    });
+  }
+
+  // Hydrate persisted config & auto-connect servers
+  try {
+    const cfg = await invoke("get_app_config");
+    state.config = cfg;
+    state.alwaysOnTop = !!cfg.ui.alwaysOnTop;
+    syncPinButtons();
+    if (cfg.ui.theme) {
+      themeSelect.value = cfg.ui.theme;
+      applyStudioTheme(cfg.ui.theme);
+    }
+    hydrateSettingsForm(cfg);
+
+    const tasks = [];
+    if (cfg.servers.jellyfinUrl && cfg.servers.jellyfinToken && cfg.servers.jellyfinUserId) {
+      tasks.push(loadJellyfinHome());
+    }
+    if (cfg.servers.seerrUrl && (cfg.servers.seerrApiKey || cfg.servers.seerrCookie)) {
+      tasks.push(loadDiscover(true), loadRequests(true));
+    }
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
+    }
+  } catch (err) {
+    console.warn("FinSeerr config load skipped:", err);
+  }
+}
+
+boot();

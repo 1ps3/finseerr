@@ -1,0 +1,770 @@
+mod config;
+mod desktop_window;
+mod jellyfin;
+mod player;
+mod seerr;
+
+use config::{
+    load_config, normalize_base_url, save_config_atomic, AppConfig, ServerConfig, UiPrefs,
+    WindowBounds, CONFIG_SAVE_GEN, LAYOUT_SAVE_GEN,
+};
+use desktop_window::{
+    current_window_mode_str, emit_window_state_if_changed, get_system_accent,
+    get_system_appearance, get_window_state, set_window_rect_atomic, sync_native_window_mode,
+    toggle_fullscreen_window, toggle_maximize_window, validate_window_position, CURRENT_WINDOW_IS_FULL,
+};
+use reqwest::Client;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Size, State, WebviewWindow, WindowEvent};
+use tokio::sync::Mutex;
+
+pub static UI_SURFACE_ACTIVE: AtomicBool = AtomicBool::new(true);
+
+pub struct AppState {
+    pub config: Arc<Mutex<AppConfig>>,
+    pub http: Client,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WindowBoundsSnapshot {
+    is_full: bool,
+    minimized: bool,
+    maximized: bool,
+    fullscreen: bool,
+    snapped: bool,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+fn snapshot_window_bounds(window: &WebviewWindow) -> Option<WindowBoundsSnapshot> {
+    let minimized = window.is_minimized().unwrap_or(false);
+    let frame = desktop_window::query_window_state(window);
+    let pos = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    Some(WindowBoundsSnapshot {
+        is_full: CURRENT_WINDOW_IS_FULL.load(Ordering::Relaxed),
+        minimized,
+        maximized: frame.maximized,
+        fullscreen: frame.fullscreen,
+        snapped: frame.snapped,
+        x: pos.x,
+        y: pos.y,
+        width: ((size.width as f64) / scale).round() as u32,
+        height: ((size.height as f64) / scale).round() as u32,
+    })
+}
+
+fn schedule_debounced_config_save(app: AppHandle, cfg_arc: Arc<Mutex<AppConfig>>) {
+    let gen = CONFIG_SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        if CONFIG_SAVE_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let snapshot = cfg_arc.lock().await.clone();
+        let _ = save_config_atomic(&app, &snapshot);
+    });
+}
+
+#[tauri::command]
+async fn get_app_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
+    Ok(state.config.lock().await.clone())
+}
+
+#[tauri::command]
+async fn save_server_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    servers: ServerConfig,
+) -> Result<AppConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.servers.jellyfin_url = normalize_base_url(&servers.jellyfin_url);
+    cfg.servers.jellyfin_token = servers.jellyfin_token.trim().to_string();
+    cfg.servers.jellyfin_user_id = servers.jellyfin_user_id.trim().to_string();
+    cfg.servers.jellyfin_username = servers.jellyfin_username.trim().to_string();
+    cfg.servers.seerr_url = normalize_base_url(&servers.seerr_url);
+    cfg.servers.seerr_api_key = servers.seerr_api_key.trim().to_string();
+    if !servers.seerr_cookie.trim().is_empty() {
+        cfg.servers.seerr_cookie = servers.seerr_cookie.trim().to_string();
+    }
+    if !servers.seerr_user.trim().is_empty() {
+        cfg.servers.seerr_user = servers.seerr_user.trim().to_string();
+    }
+    cfg.servers.mpv_path = if servers.mpv_path.trim().is_empty() {
+        "mpv".to_string()
+    } else {
+        servers.mpv_path.trim().to_string()
+    };
+    cfg.servers.max_bitrate_mbps = servers.max_bitrate_mbps.clamp(2, 120);
+    let snap = cfg.clone();
+    drop(cfg);
+    save_config_atomic(&app, &snap)?;
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn update_ui_prefs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    prefs: UiPrefs,
+) -> Result<UiPrefs, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.ui.theme = prefs.theme;
+    cfg.ui.active_tab = prefs.active_tab;
+    cfg.ui.prefer_direct_play = prefs.prefer_direct_play;
+    cfg.ui.report_watch_progress = prefs.report_watch_progress;
+    let out = cfg.ui.clone();
+    drop(cfg);
+    schedule_debounced_config_save(app, Arc::clone(&state.config));
+    Ok(out)
+}
+
+#[tauri::command]
+async fn set_always_on_top(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    pinned: bool,
+) -> Result<bool, String> {
+    window
+        .set_always_on_top(pinned)
+        .map_err(|e| format!("Failed to toggle always-on-top: {e}"))?;
+    let mut cfg = state.config.lock().await;
+    cfg.ui.always_on_top = pinned;
+    drop(cfg);
+    schedule_debounced_config_save(app, Arc::clone(&state.config));
+    Ok(pinned)
+}
+
+#[tauri::command]
+async fn set_window_mode(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<String, String> {
+    let target_full = mode != "compact";
+    let was_full = CURRENT_WINDOW_IS_FULL.load(Ordering::Relaxed);
+    if target_full == was_full {
+        return Ok(current_window_mode_str().to_string());
+    }
+
+    // Cancel any in-flight debounced layout save before resizing
+    LAYOUT_SAVE_GEN.fetch_add(1, Ordering::SeqCst);
+
+    // Snapshot current normal bounds lock-free before mutating state
+    let snap = snapshot_window_bounds(&window);
+    if let Some(s) = snap {
+        if !s.minimized && !s.maximized && !s.fullscreen && !s.snapped {
+            let mut cfg = state.config.lock().await;
+            let b = WindowBounds {
+                x: Some(s.x),
+                y: Some(s.y),
+                width: Some(s.width),
+                height: Some(s.height),
+            };
+            if was_full {
+                cfg.ui.full_bounds = b;
+            } else {
+                cfg.ui.compact_bounds = b;
+            }
+        }
+    }
+
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+    }
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
+
+    let (target_bounds, min_w, min_h, def_w, def_h) = {
+        let cfg = state.config.lock().await;
+        if target_full {
+            (cfg.ui.full_bounds.clone(), 1024.0, 640.0, 1320u32, 820u32)
+        } else {
+            (cfg.ui.compact_bounds.clone(), 340.0, 192.0, 480u32, 270u32)
+        }
+    };
+
+    sync_native_window_mode(&window, target_full);
+    let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(min_w, min_h))));
+
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let log_w = target_bounds.width.unwrap_or(def_w).max(min_w as u32);
+    let log_h = target_bounds.height.unwrap_or(def_h).max(min_h as u32);
+    let phys_w = ((log_w as f64) * scale).round() as i32;
+    let phys_h = ((log_h as f64) * scale).round() as i32;
+
+    let target_pos = match (target_bounds.x, target_bounds.y) {
+        (Some(x), Some(y)) => validate_window_position(&window, x, y, phys_w, phys_h),
+        _ => {
+            if let Ok(cur) = window.outer_position() {
+                validate_window_position(&window, cur.x, cur.y, phys_w, phys_h)
+            } else {
+                PhysicalPosition::new(120, 90)
+            }
+        }
+    };
+
+    set_window_rect_atomic(&window, target_pos, phys_w, phys_h);
+
+    // Strictly preserve explicit Pin state — NEVER auto-enable alwaysOnTop on Compact switch
+    let explicit_pin = state.config.lock().await.ui.always_on_top;
+    let _ = window.set_always_on_top(explicit_pin);
+
+    emit_window_state_if_changed(&window, true);
+    schedule_debounced_config_save(app, Arc::clone(&state.config));
+
+    Ok(current_window_mode_str().to_string())
+}
+
+#[tauri::command]
+async fn minimize_window(window: WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| format!("Minimize failed: {e}"))
+}
+
+#[tauri::command]
+async fn close_window(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(s) = snapshot_window_bounds(&window) {
+        if !s.minimized && !s.maximized && !s.fullscreen && !s.snapped {
+            let mut cfg = state.config.lock().await;
+            let b = WindowBounds {
+                x: Some(s.x),
+                y: Some(s.y),
+                width: Some(s.width),
+                height: Some(s.height),
+            };
+            if s.is_full {
+                cfg.ui.full_bounds = b;
+            } else {
+                cfg.ui.compact_bounds = b;
+            }
+            let snap = cfg.clone();
+            drop(cfg);
+            let _ = save_config_atomic(&app, &snap);
+        }
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_ui_surface_active(active: bool) {
+    UI_SURFACE_ACTIVE.store(active, Ordering::Relaxed);
+}
+
+// ============================================================================
+// Jellyfin Commands
+// ============================================================================
+
+#[tauri::command]
+async fn jellyfin_sign_in(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    username: String,
+    password: String,
+) -> Result<jellyfin::JellyfinAuthResult, String> {
+    let res = jellyfin::authenticate_by_name(&state.http, &url, &username, &password).await?;
+    let mut cfg = state.config.lock().await;
+    cfg.servers.jellyfin_url = normalize_base_url(&url);
+    cfg.servers.jellyfin_token = res.access_token.clone();
+    cfg.servers.jellyfin_user_id = res.user_id.clone();
+    cfg.servers.jellyfin_username = res.username.clone();
+    let snap = cfg.clone();
+    drop(cfg);
+    save_config_atomic(&app, &snap)?;
+    Ok(res)
+}
+
+#[tauri::command]
+async fn jellyfin_test(state: State<'_, AppState>) -> Result<jellyfin::JellyfinStatus, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::test_connection(&state.http, &servers).await
+}
+
+#[tauri::command]
+async fn jellyfin_home(state: State<'_, AppState>) -> Result<jellyfin::JellyfinHomePayload, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::get_home(&state.http, &servers).await
+}
+
+#[tauri::command]
+async fn jellyfin_library_page(
+    state: State<'_, AppState>,
+    media_filter: String,
+    start_index: u32,
+    limit: u32,
+) -> Result<jellyfin::PaginatedMedia, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::get_library_page(&state.http, &servers, &media_filter, start_index, limit).await
+}
+
+#[tauri::command]
+async fn jellyfin_item_detail(
+    state: State<'_, AppState>,
+    item_id: String,
+) -> Result<jellyfin::JellyfinItemDetail, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::get_item_detail(&state.http, &servers, &item_id).await
+}
+
+#[tauri::command]
+async fn jellyfin_search(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<jellyfin::MediaItem>, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::search_items(&state.http, &servers, &query).await
+}
+
+#[tauri::command]
+async fn jellyfin_episodes(
+    state: State<'_, AppState>,
+    series_id: String,
+) -> Result<Vec<jellyfin::MediaItem>, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::get_series_episodes(&state.http, &servers, &series_id).await
+}
+
+#[tauri::command]
+async fn jellyfin_playback_info(
+    state: State<'_, AppState>,
+    item_id: String,
+    max_bitrate_bps: Option<u64>,
+    audio_stream_index: Option<u32>,
+    burn_subtitle_index: Option<u32>,
+    force_transcode: Option<bool>,
+) -> Result<jellyfin::PlaybackInfo, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::get_playback_info(
+        &state.http,
+        &servers,
+        &item_id,
+        max_bitrate_bps,
+        audio_stream_index,
+        burn_subtitle_index,
+        force_transcode.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn jellyfin_fetch_subtitle_vtt(
+    state: State<'_, AppState>,
+    item_id: String,
+    media_source_id: String,
+    subtitle_index: u32,
+) -> Result<String, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::fetch_subtitle_vtt(
+        &state.http,
+        &servers,
+        &item_id,
+        &media_source_id,
+        subtitle_index,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn jellyfin_stop_encoding(
+    state: State<'_, AppState>,
+    play_session_id: String,
+) -> Result<(), String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::stop_active_encoding(&state.http, &servers, &play_session_id).await
+}
+
+#[tauri::command]
+async fn jellyfin_report_progress(
+    state: State<'_, AppState>,
+    item_id: String,
+    media_source_id: String,
+    position_seconds: f64,
+    is_paused: bool,
+    event: String,
+) -> Result<(), String> {
+    let (servers, report) = {
+        let cfg = state.config.lock().await;
+        (cfg.servers.clone(), cfg.ui.report_watch_progress)
+    };
+    if !report {
+        return Ok(());
+    }
+    jellyfin::report_progress(
+        &state.http,
+        &servers,
+        &item_id,
+        &media_source_id,
+        position_seconds,
+        is_paused,
+        &event,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn fetch_poster_sample(state: State<'_, AppState>, url: String) -> Result<String, String> {
+    use base64::Engine;
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("Invalid image URL".to_string());
+    }
+    // Downsize Jellyfin / TMDB image requests to tiny thumbnails for fast ~2KB color sampling
+    let sample_url = if trimmed.contains("fillWidth=340") {
+        trimmed.replace("fillWidth=340", "fillWidth=64")
+    } else if trimmed.contains("/t/p/w342/") {
+        trimmed.replace("/t/p/w342/", "/t/p/w92/")
+    } else {
+        trimmed.to_string()
+    };
+
+    let resp = state
+        .http
+        .get(&sample_url)
+        .send()
+        .await
+        .map_err(|e| format!("Poster fetch failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Poster HTTP {}", resp.status()));
+    }
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .split(';')
+        .next()
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Poster bytes failed: {e}"))?;
+    if bytes.len() > 2_000_000 {
+        return Err("Poster sample too large".to_string());
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:{mime};base64,{b64}"))
+}
+
+#[tauri::command]
+async fn open_in_mpv(
+    state: State<'_, AppState>,
+    stream_url: String,
+    title: String,
+    start_seconds: f64,
+) -> Result<(), String> {
+    let mpv_path = state.config.lock().await.servers.mpv_path.clone();
+    player::launch_mpv(&mpv_path, &stream_url, &title, start_seconds)
+}
+
+// ============================================================================
+// Seerr / Jellyseerr Commands
+// ============================================================================
+
+#[tauri::command]
+async fn seerr_sign_in(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    username: String,
+    password: String,
+) -> Result<seerr::SeerrAuthResult, String> {
+    let res = seerr::sign_in(&state.http, &url, &username, &password).await?;
+    let mut cfg = state.config.lock().await;
+    cfg.servers.seerr_url = normalize_base_url(&url);
+    cfg.servers.seerr_cookie = res.cookie.clone();
+    cfg.servers.seerr_user = res.display_name.clone();
+    let snap = cfg.clone();
+    drop(cfg);
+    save_config_atomic(&app, &snap)?;
+    Ok(res)
+}
+
+#[tauri::command]
+async fn seerr_test(state: State<'_, AppState>) -> Result<seerr::SeerrStatus, String> {
+    let servers = state.config.lock().await.servers.clone();
+    seerr::test_connection(&state.http, &servers).await
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Only http/https URLs are permitted".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("Invalid control characters in URL".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        let op: Vec<u16> = std::ffi::OsStr::new("open")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let target: Vec<u16> = std::ffi::OsStr::new(trimmed)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if rc <= 32 {
+            return Err(format!("Failed to open browser URL (code {rc})"));
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {e}"))?;
+        return Ok(());
+    }
+}
+
+#[tauri::command]
+async fn seerr_discover(
+    state: State<'_, AppState>,
+    category: String,
+    page: u32,
+) -> Result<seerr::SeerrDiscoverPage, String> {
+    let servers = state.config.lock().await.servers.clone();
+    seerr::get_discover(&state.http, &servers, &category, page).await
+}
+
+#[tauri::command]
+async fn seerr_media_detail(
+    state: State<'_, AppState>,
+    media_type: String,
+    tmdb_id: u64,
+) -> Result<seerr::SeerrMediaDetail, String> {
+    let servers = state.config.lock().await.servers.clone();
+    seerr::get_media_detail(&state.http, &servers, &media_type, tmdb_id).await
+}
+
+#[tauri::command]
+async fn seerr_search(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<seerr::SeerrMediaItem>, String> {
+    let servers = state.config.lock().await.servers.clone();
+    seerr::search_media(&state.http, &servers, &query).await
+}
+
+#[tauri::command]
+async fn seerr_requests(
+    state: State<'_, AppState>,
+    filter: String,
+    skip: Option<u32>,
+    take: Option<u32>,
+) -> Result<seerr::SeerrRequestsPage, String> {
+    let servers = state.config.lock().await.servers.clone();
+    seerr::get_requests(
+        &state.http,
+        &servers,
+        &filter,
+        skip.unwrap_or(0),
+        take.unwrap_or(15),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn seerr_request_media(
+    state: State<'_, AppState>,
+    media_type: String,
+    tmdb_id: u64,
+    is_4k: bool,
+) -> Result<serde_json::Value, String> {
+    let servers = state.config.lock().await.servers.clone();
+    seerr::create_request(&state.http, &servers, &media_type, tmdb_id, is_4k).await
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let http = Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .expect("Failed to create HTTP client");
+
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            desktop_window::show_main_window(app);
+        }));
+    }
+
+    builder
+        .setup(move |app| {
+            let initial_cfg = load_config(app.handle());
+            let initial_pin = initial_cfg.ui.always_on_top;
+            let initial_full = initial_cfg.ui.full_bounds.clone();
+            let cfg_arc = Arc::new(Mutex::new(initial_cfg));
+
+            app.manage(AppState {
+                config: Arc::clone(&cfg_arc),
+                http,
+            });
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                sync_native_window_mode(&main_win, true);
+                let _ = main_win.set_always_on_top(initial_pin);
+
+                if let (Some(x), Some(y), Some(w), Some(h)) = (
+                    initial_full.x,
+                    initial_full.y,
+                    initial_full.width,
+                    initial_full.height,
+                ) {
+                    let scale = main_win.scale_factor().unwrap_or(1.0).max(0.5);
+                    let pw = ((w.max(1024) as f64) * scale).round() as i32;
+                    let ph = ((h.max(640) as f64) * scale).round() as i32;
+                    let valid = validate_window_position(&main_win, x, y, pw, ph);
+                    set_window_rect_atomic(&main_win, valid, pw, ph);
+                }
+
+                let app_handle = app.handle().clone();
+                let cfg_for_events = Arc::clone(&cfg_arc);
+                let win_for_events = main_win.clone();
+                main_win.on_window_event(move |event| match event {
+                    WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                        emit_window_state_if_changed(&win_for_events, false);
+                        let gen = LAYOUT_SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+                        let snap = snapshot_window_bounds(&win_for_events);
+                        let ah = app_handle.clone();
+                        let ca = Arc::clone(&cfg_for_events);
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                            if LAYOUT_SAVE_GEN.load(Ordering::SeqCst) != gen {
+                                return;
+                            }
+                            if let Some(s) = snap {
+                                if !s.minimized && !s.maximized && !s.fullscreen && !s.snapped {
+                                    let mut cfg = ca.lock().await;
+                                    let b = WindowBounds {
+                                        x: Some(s.x),
+                                        y: Some(s.y),
+                                        width: Some(s.width),
+                                        height: Some(s.height),
+                                    };
+                                    if s.is_full {
+                                        cfg.ui.full_bounds = b;
+                                    } else {
+                                        cfg.ui.compact_bounds = b;
+                                    }
+                                    drop(cfg);
+                                    schedule_debounced_config_save(ah, ca);
+                                }
+                            }
+                        });
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let snap = snapshot_window_bounds(&win_for_events);
+                        let ah = app_handle.clone();
+                        let ca = Arc::clone(&cfg_for_events);
+                        tauri::async_runtime::spawn(async move {
+                            let mut cfg = ca.lock().await;
+                            if let Some(s) = snap {
+                                if !s.minimized && !s.maximized && !s.fullscreen && !s.snapped {
+                                    let b = WindowBounds {
+                                        x: Some(s.x),
+                                        y: Some(s.y),
+                                        width: Some(s.width),
+                                        height: Some(s.height),
+                                    };
+                                    if s.is_full {
+                                        cfg.ui.full_bounds = b;
+                                    } else {
+                                        cfg.ui.compact_bounds = b;
+                                    }
+                                }
+                            }
+                            let snapshot = cfg.clone();
+                            drop(cfg);
+                            let _ = save_config_atomic(&ah, &snapshot);
+                            ah.exit(0);
+                        });
+                    }
+                    _ => {}
+                });
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_window_state,
+            toggle_maximize_window,
+            toggle_fullscreen_window,
+            get_system_appearance,
+            get_system_accent,
+            get_app_config,
+            save_server_config,
+            update_ui_prefs,
+            set_always_on_top,
+            set_window_mode,
+            minimize_window,
+            close_window,
+            set_ui_surface_active,
+            jellyfin_sign_in,
+            jellyfin_test,
+            jellyfin_home,
+            jellyfin_library_page,
+            jellyfin_item_detail,
+            jellyfin_search,
+            jellyfin_episodes,
+            jellyfin_playback_info,
+            jellyfin_fetch_subtitle_vtt,
+            jellyfin_stop_encoding,
+            jellyfin_report_progress,
+            fetch_poster_sample,
+            open_in_mpv,
+            open_external_url,
+            seerr_sign_in,
+            seerr_test,
+            seerr_discover,
+            seerr_media_detail,
+            seerr_search,
+            seerr_requests,
+            seerr_request_media,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running FinSeerr");
+}

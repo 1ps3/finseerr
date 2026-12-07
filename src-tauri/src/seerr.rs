@@ -1,0 +1,897 @@
+use crate::config::{normalize_base_url, ServerConfig};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const TMDB_POSTER: &str = "https://image.tmdb.org/t/p/w342";
+const TMDB_BACKDROP: &str = "https://image.tmdb.org/t/p/w1280";
+const TMDB_PROFILE: &str = "https://image.tmdb.org/t/p/w185";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrDiscoverPage {
+    pub items: Vec<SeerrMediaItem>,
+    pub page: u32,
+    pub total_pages: u32,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrRequestsPage {
+    pub items: Vec<SeerrRequestItem>,
+    pub total_results: u32,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrVideo {
+    pub name: String,
+    pub key: String,
+    pub url: String,
+    pub video_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrCastMember {
+    pub name: String,
+    pub character: String,
+    pub photo_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrMediaDetail {
+    pub tmdb_id: u64,
+    pub media_type: String,
+    pub title: String,
+    pub year: Option<String>,
+    pub release_status: Option<String>,
+    pub tagline: Option<String>,
+    pub overview: String,
+    pub rating: Option<f64>,
+    pub runtime_minutes: Option<u32>,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    pub media_status: u8,
+    pub jellyfin_media_id: Option<String>,
+    pub season_count: Option<u32>,
+    pub genres: Vec<String>,
+    pub directors: Vec<String>,
+    pub studios: Vec<String>,
+    pub trailers: Vec<SeerrVideo>,
+    pub cast: Vec<SeerrCastMember>,
+    pub recommendations: Vec<SeerrMediaItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrStatus {
+    pub connected: bool,
+    pub version: String,
+    pub update_available: bool,
+    pub user: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrAuthResult {
+    pub cookie: String,
+    pub display_name: String,
+}
+
+fn has_seerr_auth(cfg: &ServerConfig) -> bool {
+    !cfg.seerr_api_key.trim().is_empty() || !cfg.seerr_cookie.trim().is_empty()
+}
+
+fn apply_auth(req: reqwest::RequestBuilder, cfg: &ServerConfig) -> reqwest::RequestBuilder {
+    if !cfg.seerr_api_key.trim().is_empty() {
+        req.header("X-Api-Key", cfg.seerr_api_key.trim())
+    } else if !cfg.seerr_cookie.trim().is_empty() {
+        req.header("Cookie", cfg.seerr_cookie.trim())
+    } else {
+        req
+    }
+}
+
+pub async fn sign_in(
+    client: &Client,
+    raw_url: &str,
+    username: &str,
+    password: &str,
+) -> Result<SeerrAuthResult, String> {
+    let base = normalize_base_url(raw_url);
+    if base.is_empty() {
+        return Err("Seerr URL is required".to_string());
+    }
+    let uname = username.trim();
+    if uname.is_empty() || password.is_empty() {
+        return Err("Username and password are required to sign in to Seerr".to_string());
+    }
+
+    // Use /auth/local if an email is entered, otherwise /auth/jellyfin
+    let (endpoint, body) = if uname.contains('@') {
+        (
+            format!("{base}/api/v1/auth/local"),
+            serde_json::json!({ "email": uname, "password": password }),
+        )
+    } else {
+        (
+            format!("{base}/api/v1/auth/jellyfin"),
+            serde_json::json!({ "username": uname, "password": password }),
+        )
+    };
+
+    let resp = client
+        .post(&endpoint)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Seerr: {e}"))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        return Err(format!(
+            "Seerr sign-in failed ({code}) — check your Jellyfin/Seerr username & password"
+        ));
+    }
+
+    let mut cookies = Vec::new();
+    for val in resp.headers().get_all(reqwest::header::SET_COOKIE) {
+        if let Ok(s) = val.to_str() {
+            if let Some(pair) = s.split(';').next() {
+                let trimmed = pair.trim();
+                if !trimmed.is_empty() {
+                    cookies.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    if cookies.is_empty() {
+        return Err("Seerr did not return a session cookie".to_string());
+    }
+    let cookie = cookies.join("; ");
+
+    let data: Value = resp.json().await.unwrap_or(Value::Null);
+    let display_name = data
+        .get("displayName")
+        .or_else(|| data.get("jellyfinUsername"))
+        .or_else(|| data.get("username"))
+        .or_else(|| data.get("email"))
+        .and_then(|x| x.as_str())
+        .unwrap_or(uname)
+        .to_string();
+
+    Ok(SeerrAuthResult {
+        cookie,
+        display_name,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrMediaItem {
+    pub tmdb_id: u64,
+    pub media_type: String,
+    pub title: String,
+    pub year: Option<String>,
+    pub rating: Option<f64>,
+    pub overview: String,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    /// 1 = Unknown, 2 = Pending, 3 = Processing, 4 = Partially Available, 5 = Available
+    pub media_status: u8,
+    pub jellyfin_media_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrRequestItem {
+    pub request_id: u64,
+    pub tmdb_id: u64,
+    pub media_type: String,
+    pub title: String,
+    pub year: Option<String>,
+    pub overview: String,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    /// Request status: 1 = Pending Approval, 2 = Approved, 3 = Declined
+    pub request_status: u8,
+    /// Media status: 1 = Unknown, 2 = Pending, 3 = Processing, 4 = Partial, 5 = Available
+    pub media_status: u8,
+    pub requested_by: String,
+    pub created_at: String,
+    pub is_4k: bool,
+    pub jellyfin_media_id: Option<String>,
+}
+
+fn parse_discover_item(v: &Value) -> Option<SeerrMediaItem> {
+    let tmdb_id = v.get("id").and_then(|x| x.as_u64())?;
+    let media_type = v
+        .get("mediaType")
+        .and_then(|x| x.as_str())
+        .unwrap_or_else(|| {
+            if v.get("firstAirDate").is_some() {
+                "tv"
+            } else {
+                "movie"
+            }
+        })
+        .to_string();
+
+    if media_type != "movie" && media_type != "tv" {
+        return None;
+    }
+
+    let title = v
+        .get("title")
+        .or_else(|| v.get("name"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("Untitled")
+        .to_string();
+
+    let date_str = v
+        .get("releaseDate")
+        .or_else(|| v.get("firstAirDate"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let year = if date_str.len() >= 4 {
+        Some(date_str[..4].to_string())
+    } else {
+        None
+    };
+
+    let rating = v.get("voteAverage").and_then(|x| x.as_f64());
+    let overview = v
+        .get("overview")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let poster_url = v
+        .get("posterPath")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|p| format!("{TMDB_POSTER}{p}"));
+    let backdrop_url = v
+        .get("backdropPath")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|p| format!("{TMDB_BACKDROP}{p}"));
+
+    let media_info = v.get("mediaInfo");
+    let media_status = media_info
+        .and_then(|m| m.get("status"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(1) as u8;
+    let jellyfin_media_id = media_info
+        .and_then(|m| m.get("jellyfinMediaId").or_else(|| m.get("jellyfinMediaId4k")))
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    Some(SeerrMediaItem {
+        tmdb_id,
+        media_type,
+        title,
+        year,
+        rating,
+        overview,
+        poster_url,
+        backdrop_url,
+        media_status,
+        jellyfin_media_id,
+    })
+}
+
+pub async fn test_connection(client: &Client, cfg: &ServerConfig) -> Result<SeerrStatus, String> {
+    let base = normalize_base_url(&cfg.seerr_url);
+    if base.is_empty() || !has_seerr_auth(cfg) {
+        return Err("Configure Seerr URL and sign in (or enter an API Key) first".to_string());
+    }
+
+    // Verify credentials against /auth/me (works for both session cookies and API keys)
+    let me_resp = apply_auth(client.get(format!("{base}/api/v1/auth/me")), cfg)
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach Seerr: {e}"))?;
+    if !me_resp.status().is_success() {
+        return Err(format!(
+            "Seerr authentication failed (HTTP {}) — sign in again or check API key",
+            me_resp.status()
+        ));
+    }
+    let me_val: Value = me_resp.json().await.unwrap_or(Value::Null);
+    let user = me_val
+        .get("displayName")
+        .or_else(|| me_val.get("jellyfinUsername"))
+        .or_else(|| me_val.get("username"))
+        .or_else(|| me_val.get("email"))
+        .and_then(|x| x.as_str())
+        .unwrap_or(&cfg.seerr_user)
+        .to_string();
+
+    let status_val: Value = match apply_auth(client.get(format!("{base}/api/v1/status")), cfg)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+
+    Ok(SeerrStatus {
+        connected: true,
+        version: status_val
+            .get("version")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        update_available: status_val
+            .get("updateAvailable")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        user,
+    })
+}
+
+pub async fn get_discover(
+    client: &Client,
+    cfg: &ServerConfig,
+    category: &str,
+    page: u32,
+) -> Result<SeerrDiscoverPage, String> {
+    let base = normalize_base_url(&cfg.seerr_url);
+    if base.is_empty() || !has_seerr_auth(cfg) {
+        return Err("Seerr is not configured".to_string());
+    }
+    let path = match category {
+        "movies" => "discover/movies",
+        "tv" => "discover/tv",
+        "upcoming" => "discover/movies/upcoming",
+        _ => "discover/trending",
+    };
+    let p = page.max(1);
+    let resp = apply_auth(client.get(format!("{base}/api/v1/{path}")), cfg)
+        .query(&[("page", p.to_string())])
+        .send()
+        .await
+        .map_err(|e| format!("Seerr discover failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Seerr discover HTTP {}", resp.status()));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Parse Seerr discover failed: {e}"))?;
+    let total_pages = val
+        .get("totalPages")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(1) as u32;
+    let mut items = Vec::new();
+    if let Some(arr) = val.get("results").and_then(|x| x.as_array()) {
+        for v in arr {
+            if let Some(item) = parse_discover_item(v) {
+                items.push(item);
+            }
+        }
+    }
+    let has_more = !items.is_empty() && p < total_pages;
+    Ok(SeerrDiscoverPage {
+        items,
+        page: p,
+        total_pages,
+        has_more,
+    })
+}
+
+pub async fn search_media(
+    client: &Client,
+    cfg: &ServerConfig,
+    query: &str,
+) -> Result<Vec<SeerrMediaItem>, String> {
+    let base = normalize_base_url(&cfg.seerr_url);
+    if base.is_empty() || !has_seerr_auth(cfg) {
+        return Err("Seerr is not configured".to_string());
+    }
+    let resp = apply_auth(client.get(format!("{base}/api/v1/search")), cfg)
+        .query(&[("query", query), ("page", "1")])
+        .send()
+        .await
+        .map_err(|e| format!("Seerr search failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Seerr search HTTP {}", resp.status()));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Parse Seerr search failed: {e}"))?;
+    let mut out = Vec::new();
+    if let Some(arr) = val.get("results").and_then(|x| x.as_array()) {
+        for v in arr {
+            if let Some(item) = parse_discover_item(v) {
+                out.push(item);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub async fn get_requests(
+    client: &Client,
+    cfg: &ServerConfig,
+    filter: &str,
+    skip: u32,
+    take: u32,
+) -> Result<SeerrRequestsPage, String> {
+    let base = normalize_base_url(&cfg.seerr_url);
+    if base.is_empty() || !has_seerr_auth(cfg) {
+        return Err("Seerr is not configured".to_string());
+    }
+    let f = match filter {
+        "pending" | "approved" | "processing" | "available" | "unavailable" => filter,
+        _ => "all",
+    };
+    let page_take = take.clamp(8, 36);
+    let skip_str = skip.to_string();
+    let take_str = page_take.to_string();
+    let resp = apply_auth(client.get(format!("{base}/api/v1/request")), cfg)
+        .query(&[
+            ("take", take_str.as_str()),
+            ("skip", skip_str.as_str()),
+            ("sort", "added"),
+            ("filter", f),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Seerr requests failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Seerr requests HTTP {}", resp.status()));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Parse Seerr requests failed: {e}"))?;
+
+    let total_results = val
+        .get("pageInfo")
+        .and_then(|p| p.get("results"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0) as u32;
+
+    let results = val
+        .get("results")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut handles = Vec::with_capacity(results.len());
+    for req in results {
+        let c = client.clone();
+        let b = base.clone();
+        let cfg_clone = cfg.clone();
+        handles.push(tokio::spawn(async move {
+            let request_id = req.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+            let request_status = req.get("status").and_then(|x| x.as_u64()).unwrap_or(1) as u8;
+            let is_4k = req.get("is4k").and_then(|x| x.as_bool()).unwrap_or(false);
+            let created_at = req
+                .get("createdAt")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let requested_by = req
+                .get("requestedBy")
+                .and_then(|u| {
+                    u.get("displayName")
+                        .or_else(|| u.get("jellyfinUsername"))
+                        .or_else(|| u.get("username"))
+                        .or_else(|| u.get("email"))
+                })
+                .and_then(|x| x.as_str())
+                .unwrap_or("User")
+                .to_string();
+
+            let media = req.get("media");
+            let tmdb_id = media
+                .and_then(|m| m.get("tmdbId"))
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            let media_type = media
+                .and_then(|m| m.get("mediaType"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("movie")
+                .to_string();
+            let media_status = media
+                .and_then(|m| m.get("status"))
+                .and_then(|x| x.as_u64())
+                .unwrap_or(2) as u8;
+            let jellyfin_media_id = media
+                .and_then(|m| m.get("jellyfinMediaId").or_else(|| m.get("jellyfinMediaId4k")))
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+
+            let mut title = format!("TMDB #{tmdb_id}");
+            let mut year = None;
+            let mut overview = String::new();
+            let mut poster_url = None;
+            let mut backdrop_url = None;
+
+            if tmdb_id > 0 {
+                let kind = if media_type == "tv" { "tv" } else { "movie" };
+                if let Ok(r) = apply_auth(c.get(format!("{b}/api/v1/{kind}/{tmdb_id}")), &cfg_clone)
+                    .send()
+                    .await
+                {
+                    if r.status().is_success() {
+                        if let Ok(d) = r.json::<Value>().await {
+                            if let Some(t) = d
+                                .get("title")
+                                .or_else(|| d.get("name"))
+                                .and_then(|x| x.as_str())
+                            {
+                                title = t.to_string();
+                            }
+                            let ds = d
+                                .get("releaseDate")
+                                .or_else(|| d.get("firstAirDate"))
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("");
+                            if ds.len() >= 4 {
+                                year = Some(ds[..4].to_string());
+                            }
+                            overview = d
+                                .get("overview")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            poster_url = d
+                                .get("posterPath")
+                                .and_then(|x| x.as_str())
+                                .filter(|s| !s.is_empty())
+                                .map(|p| format!("{TMDB_POSTER}{p}"));
+                            backdrop_url = d
+                                .get("backdropPath")
+                                .and_then(|x| x.as_str())
+                                .filter(|s| !s.is_empty())
+                                .map(|p| format!("{TMDB_BACKDROP}{p}"));
+                        }
+                    }
+                }
+            }
+
+            SeerrRequestItem {
+                request_id,
+                tmdb_id,
+                media_type,
+                title,
+                year,
+                overview,
+                poster_url,
+                backdrop_url,
+                request_status,
+                media_status,
+                requested_by,
+                created_at,
+                is_4k,
+                jellyfin_media_id,
+            }
+        }));
+    }
+
+    let mut items = Vec::new();
+    for h in handles {
+        if let Ok(item) = h.await {
+            items.push(item);
+        }
+    }
+    let loaded = skip + (items.len() as u32);
+    let has_more = !items.is_empty() && loaded < total_results;
+
+    Ok(SeerrRequestsPage {
+        items,
+        total_results,
+        has_more,
+    })
+}
+
+pub async fn get_media_detail(
+    client: &Client,
+    cfg: &ServerConfig,
+    media_type: &str,
+    tmdb_id: u64,
+) -> Result<SeerrMediaDetail, String> {
+    let base = normalize_base_url(&cfg.seerr_url);
+    if base.is_empty() || !has_seerr_auth(cfg) {
+        return Err("Seerr is not configured".to_string());
+    }
+    let kind = if media_type == "tv" { "tv" } else { "movie" };
+    let detail_url = format!("{base}/api/v1/{kind}/{tmdb_id}");
+    let rec_url = format!("{base}/api/v1/{kind}/{tmdb_id}/recommendations");
+
+    let (d_res, r_res) = tokio::join!(
+        apply_auth(client.get(&detail_url), cfg).send(),
+        apply_auth(client.get(&rec_url), cfg).query(&[("page", "1")]).send(),
+    );
+
+    let d_resp = d_res.map_err(|e| format!("Failed to reach Seerr details: {e}"))?;
+    if !d_resp.status().is_success() {
+        return Err(format!("Seerr details HTTP {}", d_resp.status()));
+    }
+    let d: Value = d_resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Seerr details payload: {e}"))?;
+
+    let title = d
+        .get("title")
+        .or_else(|| d.get("name"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("Untitled")
+        .to_string();
+
+    let ds = d
+        .get("releaseDate")
+        .or_else(|| d.get("firstAirDate"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let year = if ds.len() >= 4 {
+        Some(ds[..4].to_string())
+    } else {
+        None
+    };
+
+    let release_status = d
+        .get("status")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let tagline = d
+        .get("tagline")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let overview = d
+        .get("overview")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let rating = d.get("voteAverage").and_then(|x| x.as_f64());
+
+    let runtime_minutes = d
+        .get("runtime")
+        .and_then(|x| x.as_u64())
+        .or_else(|| {
+            d.get("episodeRunTime")
+                .and_then(|a| a.as_array())
+                .and_then(|a| a.first())
+                .and_then(|x| x.as_u64())
+        })
+        .map(|m| m as u32)
+        .filter(|m| *m > 0);
+
+    let poster_url = d
+        .get("posterPath")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|p| format!("{TMDB_POSTER}{p}"));
+    let backdrop_url = d
+        .get("backdropPath")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|p| format!("{TMDB_BACKDROP}{p}"));
+
+    let media_info = d.get("mediaInfo");
+    let media_status = media_info
+        .and_then(|m| m.get("status"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(1) as u8;
+    let jellyfin_media_id = media_info
+        .and_then(|m| m.get("jellyfinMediaId").or_else(|| m.get("jellyfinMediaId4k")))
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let season_count = d
+        .get("numberOfSeasons")
+        .and_then(|x| x.as_u64())
+        .map(|n| n as u32);
+
+    let genres = d
+        .get("genres")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| g.get("name").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let mut directors = Vec::new();
+    if kind == "tv" {
+        if let Some(creators) = d.get("createdBy").and_then(|a| a.as_array()) {
+            for c in creators.iter().take(3) {
+                if let Some(n) = c.get("name").and_then(|x| x.as_str()) {
+                    directors.push(n.to_string());
+                }
+            }
+        }
+    }
+    if directors.is_empty() {
+        if let Some(crew) = d
+            .get("credits")
+            .and_then(|c| c.get("crew"))
+            .and_then(|a| a.as_array())
+        {
+            for c in crew {
+                if c.get("job").and_then(|x| x.as_str()) == Some("Director") {
+                    if let Some(n) = c.get("name").and_then(|x| x.as_str()) {
+                        if !directors.contains(&n.to_string()) && directors.len() < 3 {
+                            directors.push(n.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let studios = d
+        .get(if kind == "tv" { "networks" } else { "productionCompanies" })
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| s.get("name").and_then(|x| x.as_str()).map(|n| n.to_string()))
+                .take(3)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let mut trailers = Vec::new();
+    if let Some(vids) = d.get("relatedVideos").and_then(|a| a.as_array()) {
+        for v in vids {
+            let site = v.get("site").and_then(|x| x.as_str()).unwrap_or("");
+            if !site.eq_ignore_ascii_case("YouTube") {
+                continue;
+            }
+            let key = v.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if key.is_empty() {
+                continue;
+            }
+            let vtype = v.get("type").and_then(|x| x.as_str()).unwrap_or("Video").to_string();
+            let name = v
+                .get("name")
+                .and_then(|x| x.as_str())
+                .unwrap_or(&vtype)
+                .to_string();
+            let url = v
+                .get("url")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={key}"));
+            trailers.push(SeerrVideo {
+                name,
+                key,
+                url,
+                video_type: vtype,
+            });
+        }
+    }
+    trailers.sort_by_key(|t| match t.video_type.as_str() {
+        "Trailer" => 0,
+        "Teaser" => 1,
+        _ => 2,
+    });
+
+    let mut cast = Vec::new();
+    if let Some(cast_arr) = d
+        .get("credits")
+        .and_then(|c| c.get("cast"))
+        .and_then(|a| a.as_array())
+    {
+        for c in cast_arr.iter().take(20) {
+            let Some(name) = c.get("name").and_then(|x| x.as_str()) else {
+                continue;
+            };
+            let character = c
+                .get("character")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let photo_url = c
+                .get("profilePath")
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|p| format!("{TMDB_PROFILE}{p}"));
+            cast.push(SeerrCastMember {
+                name: name.to_string(),
+                character,
+                photo_url,
+            });
+        }
+    }
+
+    let mut recommendations = Vec::new();
+    if let Ok(rr) = r_res {
+        if rr.status().is_success() {
+            if let Ok(rv) = rr.json::<Value>().await {
+                if let Some(arr) = rv.get("results").and_then(|a| a.as_array()) {
+                    for item_v in arr.iter().take(12) {
+                        if let Some(parsed) = parse_discover_item(item_v) {
+                            recommendations.push(parsed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(SeerrMediaDetail {
+        tmdb_id,
+        media_type: kind.to_string(),
+        title,
+        year,
+        release_status,
+        tagline,
+        overview,
+        rating,
+        runtime_minutes,
+        poster_url,
+        backdrop_url,
+        media_status,
+        jellyfin_media_id,
+        season_count,
+        genres,
+        directors,
+        studios,
+        trailers,
+        cast,
+        recommendations,
+    })
+}
+
+pub async fn create_request(
+    client: &Client,
+    cfg: &ServerConfig,
+    media_type: &str,
+    tmdb_id: u64,
+    is_4k: bool,
+) -> Result<Value, String> {
+    let base = normalize_base_url(&cfg.seerr_url);
+    if base.is_empty() || !has_seerr_auth(cfg) {
+        return Err("Seerr is not configured".to_string());
+    }
+    let body = if media_type == "tv" {
+        serde_json::json!({
+            "mediaType": "tv",
+            "mediaId": tmdb_id,
+            "seasons": "all",
+            "is4k": is_4k,
+        })
+    } else {
+        serde_json::json!({
+            "mediaType": "movie",
+            "mediaId": tmdb_id,
+            "is4k": is_4k,
+        })
+    };
+
+    let resp = apply_auth(client.post(format!("{base}/api/v1/request")), cfg)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to submit Seerr request: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("Seerr request rejected ({status}): {text}"));
+    }
+
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("Invalid Seerr request response: {e}"))
+}
