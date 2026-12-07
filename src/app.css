@@ -81,20 +81,26 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  /* Bleed scrollport out to .ui-card walls + header gap so 3D card tilt & radial glows never hit an inner bounding box */
+  /* Bleed scrollport out to .ui-card walls + header gap with matching top & bottom dissolve masks */
   margin: -14px calc(-1 * var(--card-pad, 16px)) calc(-1 * var(--card-pad, 16px));
-  padding: 26px var(--card-pad, 16px) calc(var(--card-pad, 16px) + 10px);
+  padding: 26px var(--card-pad, 16px) calc(var(--card-pad, 16px) + 18px);
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0px,
     rgba(0, 0, 0, 0.45) 7px,
-    #000000 18px
+    #000000 18px,
+    #000000 calc(100% - 26px),
+    rgba(0, 0, 0, 0.4) calc(100% - 11px),
+    transparent calc(100% - 2px)
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0px,
     rgba(0, 0, 0, 0.45) 7px,
-    #000000 18px
+    #000000 18px,
+    #000000 calc(100% - 26px),
+    rgba(0, 0, 0, 0.4) calc(100% - 11px),
+    transparent calc(100% - 2px)
   );
 }
 
