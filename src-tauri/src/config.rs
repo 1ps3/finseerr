@@ -58,6 +58,11 @@ pub struct UiPrefs {
     pub prefer_direct_play: bool,
     pub report_watch_progress: bool,
     pub watch_trailers: bool,
+    /// 0 = Manual (play trailers until user presses Start Movie); 1..=10 = auto-start after N trailers
+    pub trailer_auto_start_count: u32,
+    pub feature_bumper: bool,
+    pub ice_cream_break: bool,
+    pub ice_cream_break_percent: u32,
     pub full_bounds: WindowBounds,
     pub compact_bounds: WindowBounds,
 }
@@ -71,6 +76,10 @@ impl Default for UiPrefs {
             prefer_direct_play: true,
             report_watch_progress: true,
             watch_trailers: false,
+            trailer_auto_start_count: 3,
+            feature_bumper: true,
+            ice_cream_break: false,
+            ice_cream_break_percent: 50,
             full_bounds: WindowBounds::default(),
             compact_bounds: WindowBounds::default(),
         }

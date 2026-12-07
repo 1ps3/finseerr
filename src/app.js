@@ -99,6 +99,7 @@ const state = {
   // Cinema Pre-Show & Native 1080p Trailer state
   companionAudioActive: false,
   singleTrailerActive: false,
+  bumperActive: false,
   preshow: {
     active: false,
     token: 0,
@@ -108,7 +109,21 @@ const state = {
     savedFeatureItem: null,
     queue: [],
     index: 0,
+    playedCount: 0,
     failedKeys: new Set(),
+  },
+
+  // Ice Cream Break intermission state
+  iceCream: {
+    armed: false,
+    triggered: false,
+    active: false,
+    startedBeforeTarget: false,
+    targetSeconds: 0,
+    sceneLabel: "",
+    breakStartedAt: 0,
+    timerId: null,
+    savedVolume: 1,
   },
 };
 
@@ -131,6 +146,12 @@ function fmtTime(sec) {
   const s = total % 60;
   if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function fmtEndsAt(remainingSeconds) {
+  if (!Number.isFinite(remainingSeconds) || remainingSeconds <= 5) return "";
+  const end = new Date(Date.now() + remainingSeconds * 1000);
+  return end.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 function extractYouTubeKey(url) {
@@ -847,7 +868,15 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
   facts.push(`<span class="ui-pill">${mediaType === "tv" ? "Series" : "Movie"}</span>`);
   if (year) facts.push(`<span class="ui-pill">${esc(year)}</span>`);
   if (officialRating) facts.push(`<span class="ui-pill">${esc(officialRating)}</span>`);
-  if (runtimeMin) facts.push(`<span class="ui-pill">${runtimeMin} min</span>`);
+  if (runtimeMin) {
+    facts.push(`<span class="ui-pill">${runtimeMin} min</span>`);
+    const resumeSec = (jfDetail?.item?.playbackPositionTicks || 0) / 10_000_000;
+    const remSec = Math.max(0, runtimeMin * 60 - resumeSec);
+    const endsStr = fmtEndsAt(remSec);
+    if (endsStr) {
+      facts.push(`<span class="ui-pill" data-role="detail-ends-pill" data-rem-sec="${Math.round(remSec)}">Ends at ${esc(endsStr)}</span>`);
+    }
+  }
   if (seerrDetail?.seasonCount) {
     facts.push(`<span class="ui-pill">${seerrDetail.seasonCount} Season${seerrDetail.seasonCount === 1 ? "" : "s"}</span>`);
   }
@@ -1743,10 +1772,218 @@ function updateCaptionsAtTime(curSec) {
   }
 }
 
+function updateFinishTimeUI() {
+  const endsPill = document.getElementById("endsAtReadout");
+  if (!endsPill) return;
+  if (
+    !state.nowPlaying ||
+    state.nowPlaying.isTrailer ||
+    state.preshow.active ||
+    state.singleTrailerActive
+  ) {
+    endsPill.hidden = true;
+    return;
+  }
+  const dur = getEffectiveDuration();
+  const cur = videoEl.currentTime || 0;
+  const rate = videoEl.playbackRate || 1;
+  const rem = Math.max(0, (dur - cur) / rate);
+  const endsStr = fmtEndsAt(rem);
+  if (endsStr && dur > 60) {
+    endsPill.textContent = `Ends at ${endsStr}`;
+    endsPill.hidden = false;
+  } else {
+    endsPill.hidden = true;
+  }
+
+  const detailEnds = document.querySelector('[data-role="detail-ends-pill"]');
+  if (detailEnds && state.activeView === "detail") {
+    const remDetail = Number(detailEnds.dataset.remSec || 0);
+    const dStr = fmtEndsAt(remDetail);
+    if (dStr) detailEnds.textContent = `Ends at ${dStr}`;
+  }
+}
+
+function computeAndRenderTimelineNotches() {
+  const notchesEl = document.getElementById("timelineNotches");
+  if (!notchesEl) return;
+  notchesEl.innerHTML = "";
+
+  const np = state.nowPlaying;
+  const dur = getEffectiveDuration();
+  if (!np || np.isTrailer || dur <= 30) {
+    state.iceCream.armed = false;
+    return;
+  }
+
+  const chapters = Array.isArray(np.chapters) ? np.chapters : [];
+
+  const wantIceCream =
+    Boolean(state.config?.ui?.iceCreamBreak) && (np.mediaType === "movie" || !np.mediaType);
+  let breakSec = null;
+  let breakLabel = "";
+  let breakChapterIdx = -1;
+
+  if (wantIceCream && dur > 120) {
+    const pct = Math.min(100, Math.max(0, Number(state.config?.ui?.iceCreamBreakPercent ?? 50)));
+    const thresholdSec = (pct / 100) * dur;
+
+    // Pick the first Jellyfin chapter/scene notch whose start >= thresholdSec
+    const maxAllowed = pct >= 96 ? dur - 3 : dur - 45;
+    const matched = chapters.find(
+      (ch) => ch.startSeconds >= thresholdSec && ch.startSeconds > 5 && ch.startSeconds <= maxAllowed
+    );
+
+    if (matched) {
+      breakSec = matched.startSeconds;
+      breakLabel = matched.name;
+      breakChapterIdx = matched.index;
+    } else if (thresholdSec > 5 && thresholdSec < dur - 10) {
+      breakSec = thresholdSec;
+      breakLabel = `${pct}% Scene Target`;
+    }
+  }
+
+  if (breakSec !== null) {
+    state.iceCream.armed = true;
+    state.iceCream.targetSeconds = breakSec;
+    state.iceCream.sceneLabel = breakLabel;
+  } else {
+    state.iceCream.armed = false;
+    state.iceCream.targetSeconds = 0;
+    state.iceCream.sceneLabel = "";
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const ch of chapters) {
+    if (ch.startSeconds <= 3 || ch.startSeconds >= dur - 3) continue;
+    const pctPos = (ch.startSeconds / dur) * 100;
+    const notch = document.createElement("div");
+    const isIce =
+      state.iceCream.armed && !state.iceCream.triggered && ch.index === breakChapterIdx;
+    notch.className = `fs-timeline-notch${isIce ? " is-ice-cream" : ""}`;
+    notch.style.left = `${pctPos.toFixed(3)}%`;
+    frag.appendChild(notch);
+  }
+
+  if (
+    state.iceCream.armed &&
+    !state.iceCream.triggered &&
+    breakChapterIdx === -1 &&
+    breakSec !== null
+  ) {
+    const pctPos = (breakSec / dur) * 100;
+    const notch = document.createElement("div");
+    notch.className = "fs-timeline-notch is-ice-cream";
+    notch.style.left = `${pctPos.toFixed(3)}%`;
+    frag.appendChild(notch);
+  }
+
+  notchesEl.appendChild(frag);
+}
+
+function formatTimelineTooltipAt(sec, dur) {
+  const timeStr = fmtTime(sec);
+  const np = state.nowPlaying;
+  if (!np || np.isTrailer) return timeStr;
+
+  if (
+    state.iceCream.armed &&
+    !state.iceCream.triggered &&
+    dur > 0 &&
+    Math.abs(sec - state.iceCream.targetSeconds) <= Math.max(12, dur * 0.014)
+  ) {
+    return `${timeStr} · Ice Cream Break (${state.iceCream.sceneLabel})`;
+  }
+
+  const chapters = np.chapters || [];
+  let activeChap = null;
+  for (const ch of chapters) {
+    if (ch.startSeconds <= sec + 0.5) activeChap = ch;
+    else break;
+  }
+  if (activeChap && activeChap.name) {
+    return `${timeStr} · ${activeChap.name}`;
+  }
+  return timeStr;
+}
+
+function closeIceCreamOverlay() {
+  clearInterval(state.iceCream.timerId);
+  state.iceCream.timerId = null;
+  state.iceCream.active = false;
+  const ov = document.getElementById("iceCreamOverlay");
+  if (ov) ov.hidden = true;
+}
+
+async function triggerIceCreamBreak() {
+  if (state.iceCream.active || state.iceCream.triggered) return;
+  state.iceCream.triggered = true;
+  state.iceCream.active = true;
+  state.iceCream.savedVolume = videoEl.volume > 0.05 ? videoEl.volume : 1;
+  computeAndRenderTimelineNotches();
+
+  const startVol = videoEl.volume;
+  if (!videoEl.muted && startVol > 0.04) {
+    for (let step = 5; step >= 1; step--) {
+      if (!state.iceCream.active) break;
+      videoEl.volume = (startVol * step) / 6;
+      await new Promise((r) => setTimeout(r, 95));
+    }
+  }
+  videoEl.pause();
+  videoEl.volume = startVol;
+
+  state.iceCream.breakStartedAt = Date.now();
+  const sceneEl = document.getElementById("iceCreamSceneLabel");
+  const timerEl = document.getElementById("iceCreamTimerPill");
+  const endsEl = document.getElementById("iceCreamEndsPill");
+  if (sceneEl) {
+    sceneEl.textContent = `Paused on scene change · ${state.iceCream.sceneLabel} (${fmtTime(
+      videoEl.currentTime || state.iceCream.targetSeconds
+    )})`;
+  }
+
+  const updateBreakClock = () => {
+    const elapsedSec = Math.floor((Date.now() - state.iceCream.breakStartedAt) / 1000);
+    if (timerEl) timerEl.textContent = `Break: ${fmtTime(elapsedSec)}`;
+    const dur = getEffectiveDuration();
+    const rem = Math.max(0, (dur - (videoEl.currentTime || 0)) / (videoEl.playbackRate || 1));
+    const endsStr = fmtEndsAt(rem);
+    if (endsEl) endsEl.textContent = endsStr ? `Ends at ${endsStr}` : "Paused";
+    updateFinishTimeUI();
+  };
+  updateBreakClock();
+  clearInterval(state.iceCream.timerId);
+  state.iceCream.timerId = setInterval(updateBreakClock, 1000);
+
+  const ov = document.getElementById("iceCreamOverlay");
+  if (ov) ov.hidden = false;
+  document.getElementById("btnResumeIceCream")?.focus();
+}
+
+async function resumeFromIceCreamBreak() {
+  const targetVol = state.iceCream.savedVolume || 1;
+  closeIceCreamOverlay();
+  if (!videoEl.muted) {
+    videoEl.volume = Math.min(targetVol, targetVol * 0.2);
+  }
+  await videoEl.play().catch(() => {});
+  updatePlayPauseUI();
+  if (!videoEl.muted) {
+    for (let step = 2; step <= 6; step++) {
+      videoEl.volume = Math.min(1, (targetVol * step) / 6);
+      await new Promise((r) => setTimeout(r, 90));
+    }
+    updateVolumeUI();
+  }
+}
+
 function updateTimelineUI() {
   const cur = videoEl.currentTime || 0;
   const dur = getEffectiveDuration();
   timeReadout.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+  updateFinishTimeUI();
 
   if (dur > 0 && !state.isScrubbing) {
     const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
@@ -1759,6 +1996,20 @@ function updateTimelineUI() {
     const bufEnd = videoEl.buffered.end(videoEl.buffered.length - 1);
     const bufPct = Math.min(100, Math.max(0, (bufEnd / dur) * 100));
     timelineBuffer.style.width = `${bufPct}%`;
+  }
+
+  if (
+    state.iceCream.armed &&
+    !state.iceCream.triggered &&
+    !state.iceCream.active &&
+    state.iceCream.startedBeforeTarget &&
+    !state.isScrubbing &&
+    !videoEl.paused &&
+    !state.preshow.active &&
+    !state.singleTrailerActive &&
+    cur >= state.iceCream.targetSeconds
+  ) {
+    triggerIceCreamBreak();
   }
 
   updateCaptionsAtTime(cur);
@@ -2157,6 +2408,8 @@ async function mountNative1080pTrailerStream(stream, { title, subtitle, gen }) {
 
   document.getElementById("playerTitle").textContent = title;
   document.getElementById("playerSubtitle").textContent = subtitle;
+  computeAndRenderTimelineNotches();
+  updateFinishTimeUI();
   playerEmpty.hidden = true;
   playerStage.classList.add("has-media");
   revealPlayerControls();
@@ -2242,6 +2495,97 @@ function preloadUpcomingPreshowTrailers() {
   }
 }
 
+function playCinemaBumperChord() {
+  if (videoEl.muted || videoEl.volume <= 0.02) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const master = ctx.createGain();
+    const vol = Math.min(0.18, videoEl.volume * 0.18);
+    master.gain.setValueAtTime(0.0001, now);
+    master.gain.exponentialRampToValueAtTime(vol, now + 1.0);
+    master.gain.setValueAtTime(vol, now + 2.3);
+    master.gain.exponentialRampToValueAtTime(0.0001, now + 3.6);
+    master.connect(ctx.destination);
+
+    for (const freq of [73.42, 146.83, 220.0, 293.66, 329.63, 440.0]) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = freq < 160 ? "triangle" : "sine";
+      osc.frequency.setValueAtTime(freq, now);
+      g.gain.setValueAtTime(freq < 160 ? 0.32 : 0.14, now);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(now);
+      osc.stop(now + 3.7);
+    }
+    setTimeout(() => ctx.close().catch(() => {}), 4000);
+  } catch (_) {}
+}
+
+function runFeaturePresentationBumper(movieTitle) {
+  const overlay = document.getElementById("featureBumperOverlay");
+  if (!overlay || state.config?.ui?.featureBumper === false) {
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve) => {
+    state.bumperActive = true;
+    document.getElementById("bumperMovieTitle").textContent = movieTitle || "";
+    overlay.classList.remove("is-fading-out");
+
+    const inner = overlay.querySelector(".fs-bumper-inner");
+    if (inner) {
+      const clone = inner.cloneNode(true);
+      inner.replaceWith(clone);
+    }
+    overlay.hidden = false;
+    playCinemaBumperChord();
+
+    let finished = false;
+    let fadeTimer = null;
+    let doneTimer = null;
+
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(fadeTimer);
+      clearTimeout(doneTimer);
+      overlay.removeEventListener("click", finish);
+      overlay.classList.add("is-fading-out");
+      setTimeout(() => {
+        overlay.hidden = true;
+        overlay.classList.remove("is-fading-out");
+        state.bumperActive = false;
+      }, 480);
+      resolve();
+    };
+
+    overlay.addEventListener("click", finish);
+    fadeTimer = setTimeout(() => {
+      overlay.classList.add("is-fading-out");
+    }, 3250);
+    doneTimer = setTimeout(finish, 3650);
+  });
+}
+
+async function transitionFromPreshowToFeature() {
+  const targetId = state.preshow.featureItemId;
+  const targetTitle = state.preshow.featureTitle;
+  stopCinemaPreShow(true);
+  videoEl.pause();
+  videoEl.removeAttribute("src");
+  videoEl.load();
+  if (!targetId) return;
+
+  if (state.config?.ui?.featureBumper !== false) {
+    await runFeaturePresentationBumper(targetTitle);
+  }
+  await playJellyfinItem(targetId, { skipPreShow: true });
+}
+
 async function loadCurrentPreshowTrailer() {
   const ps = state.preshow;
   if (!ps.active || ps.queue.length === 0) return;
@@ -2298,9 +2642,13 @@ async function loadCurrentPreshowTrailer() {
     if (!ps.active || gen !== ps.playGen) return;
     loadingEl.hidden = true;
 
+    const autoLimit = Number(state.config?.ui?.trailerAutoStartCount ?? 0);
+    const countTag =
+      autoLimit > 0 ? ` (${ps.playedCount + 1} OF ${autoLimit})` : "";
+
     await mountNative1080pTrailerStream(stream, {
       title: `${current.title} (${current.year})`,
-      subtitle: `CINEMA PRE-SHOW · 1080P HD · UP NEXT: ${ps.featureTitle.toUpperCase()}`,
+      subtitle: `CINEMA PRE-SHOW${countTag} · 1080P HD · UP NEXT: ${ps.featureTitle.toUpperCase()}`,
       gen,
     });
 
@@ -2319,6 +2667,13 @@ function advancePreshowTrailer(markCurrentFailed = false) {
   if (!ps.active || ps.queue.length === 0) return;
   if (markCurrentFailed && ps.queue[ps.index]) {
     ps.failedKeys.add(ps.queue[ps.index].youtubeKey);
+  } else {
+    ps.playedCount++;
+    const autoLimit = Number(state.config?.ui?.trailerAutoStartCount ?? 0);
+    if (autoLimit > 0 && ps.playedCount >= autoLimit) {
+      transitionFromPreshowToFeature();
+      return;
+    }
   }
   ps.index++;
   loadCurrentPreshowTrailer();
@@ -2343,6 +2698,7 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
   state.preshow.savedFeatureItem = state.selectedItem ? { ...state.selectedItem } : null;
   state.preshow.queue = [];
   state.preshow.index = 0;
+  state.preshow.playedCount = 0;
   state.preshow.failedKeys = new Set();
 
   playerEmpty.hidden = true;
@@ -2427,6 +2783,7 @@ async function playJellyfinItem(itemId, metaHint = null) {
     }
 
     stopCinemaPreShow(true);
+    closeIceCreamOverlay();
 
     if (state.nowPlaying) {
       reportProgress("stop");
@@ -2481,6 +2838,20 @@ async function playJellyfinItem(itemId, metaHint = null) {
       info.resumeSeconds > 10 && info.resumeSeconds < (info.runtimeSeconds || Infinity) - 30
         ? info.resumeSeconds
         : 0;
+
+    state.iceCream.triggered = false;
+    state.iceCream.active = false;
+    computeAndRenderTimelineNotches();
+    if (state.iceCream.armed) {
+      if (startAt > state.iceCream.targetSeconds + 3) {
+        state.iceCream.triggered = true;
+        state.iceCream.startedBeforeTarget = false;
+        computeAndRenderTimelineNotches();
+      } else {
+        state.iceCream.startedBeforeTarget = true;
+      }
+    }
+
     attachMediaSource(info, startAt, true);
 
     if (typeof info.selectedSubtitleIndex === "number" && info.selectedSubtitleIndex >= 0) {
@@ -2526,8 +2897,30 @@ function hydrateSettingsForm(cfg) {
   document.getElementById("inpMpvPath").value = cfg.servers.mpvPath || "mpv";
 
   const swTrailers = document.getElementById("swWatchTrailers");
-  swTrailers.classList.toggle("on", !!cfg.ui.watchTrailers);
-  swTrailers.setAttribute("aria-checked", String(!!cfg.ui.watchTrailers));
+  const trailersOn = !!cfg.ui.watchTrailers;
+  swTrailers.classList.toggle("on", trailersOn);
+  swTrailers.setAttribute("aria-checked", String(trailersOn));
+  document.getElementById("watchTrailersSubGroup").hidden = !trailersOn;
+
+  const selAutoCount = document.getElementById("selTrailerAutoCount");
+  selAutoCount.value = String(cfg.ui.trailerAutoStartCount ?? 3);
+
+  const swBumper = document.getElementById("swFeatureBumper");
+  const bumperOn = cfg.ui.featureBumper !== false;
+  swBumper.classList.toggle("on", bumperOn);
+  swBumper.setAttribute("aria-checked", String(bumperOn));
+
+  const swIce = document.getElementById("swIceCreamBreak");
+  const iceOn = !!cfg.ui.iceCreamBreak;
+  swIce.classList.toggle("on", iceOn);
+  swIce.setAttribute("aria-checked", String(iceOn));
+  document.getElementById("iceCreamSubRow").hidden = !iceOn;
+
+  const iceSlider = document.getElementById("iceCreamPctSlider");
+  const icePct = Math.min(100, Math.max(0, Number(cfg.ui.iceCreamBreakPercent ?? 50)));
+  iceSlider.value = String(icePct);
+  syncSliderFill(iceSlider);
+  document.getElementById("iceCreamPctReadout").innerHTML = `${icePct}<span class="ui-unit">%</span>`;
 
   const swSync = document.getElementById("swSyncProgress");
   swSync.classList.toggle("on", !!cfg.ui.reportWatchProgress);
@@ -2808,11 +3201,11 @@ async function boot() {
   });
   document.getElementById("btnPreshowStartMovie").addEventListener("click", (e) => {
     e.stopPropagation();
-    const targetId = state.preshow.featureItemId;
-    stopCinemaPreShow(true);
-    if (targetId) {
-      playJellyfinItem(targetId, { skipPreShow: true });
-    }
+    transitionFromPreshowToFeature();
+  });
+  document.getElementById("btnResumeIceCream").addEventListener("click", (e) => {
+    e.stopPropagation();
+    resumeFromIceCreamBreak();
   });
   document.getElementById("btnTrailerBackToDetail").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -2886,7 +3279,7 @@ async function boot() {
     const ratio = ratioFromPointer(e.clientX);
     timelineTooltip.hidden = false;
     timelineTooltip.style.left = `${ratio * 100}%`;
-    timelineTooltip.textContent = fmtTime(ratio * dur);
+    timelineTooltip.textContent = formatTimelineTooltipAt(ratio * dur, dur);
     if (state.isScrubbing) {
       timelineFill.style.width = `${ratio * 100}%`;
       timelineThumb.style.left = `${ratio * 100}%`;
@@ -2917,7 +3310,7 @@ async function boot() {
     timelineThumb.style.left = `${ratio * 100}%`;
     timelineTooltip.hidden = false;
     timelineTooltip.style.left = `${ratio * 100}%`;
-    timelineTooltip.textContent = fmtTime(ratio * dur);
+    timelineTooltip.textContent = formatTimelineTooltipAt(ratio * dur, dur);
     timeReadout.textContent = `${fmtTime(ratio * dur)} / ${fmtTime(dur)}`;
   });
 
@@ -2929,7 +3322,11 @@ async function boot() {
     const dur = getEffectiveDuration();
     if (dur > 0) {
       const ratio = ratioFromPointer(e.clientX);
-      videoEl.currentTime = ratio * dur;
+      const targetSec = ratio * dur;
+      if (state.iceCream.armed && !state.iceCream.triggered) {
+        state.iceCream.startedBeforeTarget = targetSec < state.iceCream.targetSeconds - 1;
+      }
+      videoEl.currentTime = targetSec;
       updateTimelineUI();
       reportProgress("progress");
     }
@@ -3048,7 +3445,16 @@ async function boot() {
     reportProgress("progress");
   });
   videoEl.addEventListener("progress", updateTimelineUI);
-  videoEl.addEventListener("durationchange", updateTimelineUI);
+  videoEl.addEventListener("durationchange", () => {
+    computeAndRenderTimelineNotches();
+    updateTimelineUI();
+  });
+
+  setInterval(() => {
+    if (!document.hidden) {
+      updateFinishTimeUI();
+    }
+  }, 10000);
 
   // Settings Actions
   document.getElementById("btnSignInJellyfin").addEventListener("click", (e) => {
@@ -3144,8 +3550,56 @@ async function boot() {
     const sw = e.currentTarget;
     const on = sw.classList.toggle("on");
     sw.setAttribute("aria-checked", String(on));
+    document.getElementById("watchTrailersSubGroup").hidden = !on;
     if (state.config) {
       state.config.ui.watchTrailers = on;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  });
+
+  document.getElementById("selTrailerAutoCount").addEventListener("change", (e) => {
+    const val = Number(e.currentTarget.value || 0);
+    if (state.config) {
+      state.config.ui.trailerAutoStartCount = val;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  });
+
+  document.getElementById("swFeatureBumper").addEventListener("click", (e) => {
+    const sw = e.currentTarget;
+    const on = sw.classList.toggle("on");
+    sw.setAttribute("aria-checked", String(on));
+    if (state.config) {
+      state.config.ui.featureBumper = on;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  });
+
+  document.getElementById("swIceCreamBreak").addEventListener("click", (e) => {
+    const sw = e.currentTarget;
+    const on = sw.classList.toggle("on");
+    sw.setAttribute("aria-checked", String(on));
+    document.getElementById("iceCreamSubRow").hidden = !on;
+    if (state.config) {
+      state.config.ui.iceCreamBreak = on;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+      computeAndRenderTimelineNotches();
+    }
+  });
+
+  const icePctSlider = document.getElementById("iceCreamPctSlider");
+  const icePctReadout = document.getElementById("iceCreamPctReadout");
+  icePctSlider.addEventListener("input", () => {
+    const pct = Number(icePctSlider.value);
+    icePctReadout.innerHTML = `${pct}<span class="ui-unit">%</span>`;
+    if (state.config) {
+      state.config.ui.iceCreamBreakPercent = pct;
+      computeAndRenderTimelineNotches();
+    }
+  });
+  icePctSlider.addEventListener("change", () => {
+    if (state.config) {
+      state.config.ui.iceCreamBreakPercent = Number(icePctSlider.value);
       invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
     }
   });

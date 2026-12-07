@@ -123,10 +123,19 @@ pub struct SubtitleTrack {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChapterMarker {
+    pub index: u32,
+    pub name: String,
+    pub start_seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlaybackInfo {
     pub item_id: String,
     pub title: String,
     pub subtitle: String,
+    pub media_type: String,
     pub stream_url: String,
     pub is_hls: bool,
     pub direct_url: String,
@@ -140,6 +149,7 @@ pub struct PlaybackInfo {
     pub media_source_id: String,
     pub audio_tracks: Vec<AudioTrack>,
     pub subtitle_tracks: Vec<SubtitleTrack>,
+    pub chapters: Vec<ChapterMarker>,
     pub selected_audio_index: Option<u32>,
     pub selected_subtitle_index: Option<i32>,
 }
@@ -1147,10 +1157,40 @@ pub async fn get_playback_info(
         / 10_000_000.0;
     let resume_seconds = parsed.playback_position_ticks as f64 / 10_000_000.0;
 
+    // Extract Jellyfin Chapters (scene change markers) for scrubber notches & Ice Cream Break
+    let mut chapters = Vec::new();
+    if let Some(ch_arr) = item_val.get("Chapters").and_then(|a| a.as_array()) {
+        for (idx, ch) in ch_arr.iter().enumerate() {
+            let ticks = ch
+                .get("StartPositionTicks")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            let start_seconds = (ticks as f64) / 10_000_000.0;
+            let name = ch
+                .get("Name")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Scene {}", idx + 1));
+            chapters.push(ChapterMarker {
+                index: idx as u32,
+                name,
+                start_seconds,
+            });
+        }
+    }
+    chapters.sort_by(|a, b| {
+        a.start_seconds
+            .partial_cmp(&b.start_seconds)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
     Ok(PlaybackInfo {
         item_id: parsed.id,
         title: parsed.title,
         subtitle: parsed.subtitle,
+        media_type: parsed.media_type,
         stream_url,
         is_hls,
         direct_url,
@@ -1164,6 +1204,7 @@ pub async fn get_playback_info(
         media_source_id,
         audio_tracks,
         subtitle_tracks,
+        chapters,
         selected_audio_index,
         selected_subtitle_index,
     })

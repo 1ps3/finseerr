@@ -119,6 +119,10 @@ async fn update_ui_prefs(
     cfg.ui.prefer_direct_play = prefs.prefer_direct_play;
     cfg.ui.report_watch_progress = prefs.report_watch_progress;
     cfg.ui.watch_trailers = prefs.watch_trailers;
+    cfg.ui.trailer_auto_start_count = prefs.trailer_auto_start_count.min(10);
+    cfg.ui.feature_bumper = prefs.feature_bumper;
+    cfg.ui.ice_cream_break = prefs.ice_cream_break;
+    cfg.ui.ice_cream_break_percent = prefs.ice_cream_break_percent.min(100);
     let out = cfg.ui.clone();
     drop(cfg);
     schedule_debounced_config_save(app, Arc::clone(&state.config));

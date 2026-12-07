@@ -207,6 +207,33 @@
                 <div class="ui-row-desc" id="preshowLoadingDesc">Preparing 1080p theatrical previews</div>
               </div>
 
+              <!-- Classic Cinema "Feature Presentation" Fade-to-Black Bumper -->
+              <div class="fs-bumper-overlay" id="featureBumperOverlay" hidden>
+                <div class="fs-bumper-inner">
+                  <span class="fs-bumper-pre">AND NOW</span>
+                  <div class="fs-bumper-rule"></div>
+                  <div class="fs-bumper-hero">OUR FEATURE PRESENTATION</div>
+                  <div class="fs-bumper-rule"></div>
+                  <div class="fs-bumper-movie" id="bumperMovieTitle"></div>
+                </div>
+              </div>
+
+              <!-- Ice Cream Break Intermission Overlay -->
+              <div class="fs-icecream-overlay" id="iceCreamOverlay" hidden>
+                <div class="fs-icecream-card">
+                  <span class="fs-preshow-kicker">ICE CREAM BREAK · INTERMISSION</span>
+                  <h3 class="fs-icecream-title">Time for an Ice Cream Break</h3>
+                  <div class="ui-row-desc" id="iceCreamSceneLabel">Paused cleanly at scene transition</div>
+                  <div class="fs-icecream-stats">
+                    <span class="ui-pill" id="iceCreamTimerPill">Break: 0:00</span>
+                    <span class="ui-pill" id="iceCreamEndsPill">Ends at --:--</span>
+                  </div>
+                  <div class="fs-icecream-actions">
+                    <button type="button" class="ui-btn is-accent" id="btnResumeIceCream">▶ Resume Movie</button>
+                  </div>
+                </div>
+              </div>
+
               <!-- Top In-Video Bar (Title + MPV / Mini Player / Compact Window Controls) -->
               <div class="fs-video-top" id="videoTopBar" data-tauri-drag-region>
                 <div class="fs-video-title-wrap" data-tauri-drag-region>
@@ -273,12 +300,13 @@
 
               <!-- Bottom In-Video Scrubber & Transport Bar -->
               <div class="fs-video-bottom" id="videoBottomBar">
-                <!-- Interactive Scrubber Timeline -->
+                <!-- Interactive Scrubber Timeline (with Jellyfin Chapter/Scene Notches) -->
                 <div class="fs-timeline" id="timelineBar" role="slider" aria-label="Seek timeline" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0">
                   <div class="fs-timeline-tooltip" id="timelineTooltip" hidden>0:00</div>
                   <div class="fs-timeline-track">
                     <div class="fs-timeline-buffer" id="timelineBuffer"></div>
                     <div class="fs-timeline-fill" id="timelineFill"></div>
+                    <div class="fs-timeline-notches" id="timelineNotches"></div>
                     <div class="fs-timeline-thumb" id="timelineThumb"></div>
                   </div>
                 </div>
@@ -327,6 +355,7 @@
                     </div>
 
                     <span class="fs-time-pill" id="timeReadout">0:00 / 0:00</span>
+                    <span class="fs-ends-pill fs-full-only fs-feature-only" id="endsAtReadout" hidden>Ends at --:--</span>
                   </div>
 
                   <div class="fs-controls-group">
@@ -449,6 +478,49 @@
               </div>
               <button type="button" class="ui-switch" id="swWatchTrailers" role="switch" aria-checked="false" aria-label="Watch Trailers"></button>
             </div>
+
+            <!-- Conditional sub-settings revealed ONLY when Watch Trailers is enabled -->
+            <div class="fs-subsettings-wrap" id="watchTrailersSubGroup" hidden>
+              <div class="ui-settings-row fs-subsettings-row">
+                <div>
+                  <div class="ui-row-title">Auto-Start Movie</div>
+                  <div class="ui-row-desc">Roll into the movie automatically after a set number of trailers</div>
+                </div>
+                <select class="ui-select" id="selTrailerAutoCount">
+                  <option value="0">Manual (Until I Press Start)</option>
+                  <option value="1">After 1 Trailer</option>
+                  <option value="2">After 2 Trailers</option>
+                  <option value="3">After 3 Trailers</option>
+                  <option value="4">After 4 Trailers</option>
+                  <option value="5">After 5 Trailers</option>
+                </select>
+              </div>
+              <div class="ui-settings-row fs-subsettings-row">
+                <div>
+                  <div class="ui-row-title">Feature Presentation Bumper</div>
+                  <div class="ui-row-desc">Cinema fade-to-black title bumper before the movie begins</div>
+                </div>
+                <button type="button" class="ui-switch on" id="swFeatureBumper" role="switch" aria-checked="true" aria-label="Feature Presentation Bumper"></button>
+              </div>
+            </div>
+
+            <div class="ui-settings-row">
+              <div>
+                <div class="ui-row-title">Ice Cream Break</div>
+                <div class="ui-row-desc">Pause automatically on the first Jellyfin scene change after your target percentage</div>
+              </div>
+              <button type="button" class="ui-switch" id="swIceCreamBreak" role="switch" aria-checked="false" aria-label="Ice Cream Break"></button>
+            </div>
+
+            <!-- Conditional % target slider revealed ONLY when Ice Cream Break is enabled -->
+            <div class="ui-settings-row fs-subsettings-row fs-subsettings-slider" id="iceCreamSubRow" hidden>
+              <div class="ui-field-row" style="margin-bottom: 6px;">
+                <span class="ui-field-label">Ice Cream Break Target (pauses at first scene notch after this point)</span>
+                <span class="ui-readout" id="iceCreamPctReadout">50<span class="ui-unit">%</span></span>
+              </div>
+              <input type="range" class="ui-slider" id="iceCreamPctSlider" min="0" max="100" step="1" value="50" data-reset-value="50" />
+            </div>
+
             <div class="ui-settings-row">
               <div>
                 <div class="ui-row-title">MPV Executable Path</div>
