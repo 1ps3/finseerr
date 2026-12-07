@@ -138,7 +138,7 @@
           </section>
         </div>
 
-        <!-- FIND A MOVIE (Steam-Style Tag Matcher: >=50% Tag Rule + Add / Download / Play) -->
+        <!-- FIND A MOVIE (Steam-Style Tag Matcher: Match / Must / Exclude Genres + Strict Era & Rating Rules) -->
         <div class="ui-stack fs-fill-pane" data-pane="finder" hidden>
           <section class="ui-card fs-reactive-card" id="finderCard">
             <div class="ui-card-head">
@@ -161,16 +161,23 @@
               <div class="fs-finder-layout">
                 <div class="fs-finder-tags-box">
                   <div class="fs-finder-tags-head">
-                    <span class="ui-field-label">Select Genre &amp; Vibe Tags (every roll matches at least half of your chosen tags)</span>
+                    <span class="ui-field-label">Genres — 1 click: Match (≥50% pool) · 2 clicks: ★ Must contain · Right-click: ✕ Exclude</span>
                     <span class="ui-subtag" id="finderHistoryTag">0 ROLLED</span>
                   </div>
                   <div class="fs-finder-tags-grid" id="finderTagsGrid"></div>
+
+                  <div class="fs-finder-rules-divider"></div>
+                  <div class="fs-finder-tags-head">
+                    <span class="ui-field-label">Era &amp; Rating Rules — Strict Must-Match Filters</span>
+                    <span class="ui-subtag">ALWAYS ENFORCED</span>
+                  </div>
+                  <div class="fs-finder-tags-grid" id="finderRulesGrid"></div>
                 </div>
 
                 <div class="fs-finder-result-host" id="finderResultHost">
                   <div class="fs-finder-empty">
                     <div class="ui-card-title">Steam-Style Movie Recommender</div>
-                    <div class="ui-row-desc">Toggle the genres, eras, or rating vibe you want above and click <strong>Find Random Movie</strong> — you can add contenders to your Watchlist, download them via Seerr, or watch right away.</div>
+                    <div class="ui-row-desc">Click genres once for your <strong>≥50% Match</strong> pool, click twice to lock a <strong>★ Must</strong> genre (or right-click to <strong>✕ Exclude</strong>), add any strict <strong>Era / 7.5+</strong> filters, and roll!</div>
                   </div>
                 </div>
 

@@ -158,9 +158,13 @@ const state = {
     savedVolume: 1,
   },
 
-  // Steam-style "Find a Movie" tag matcher state
+  // Steam-style "Find a Movie" tag & strict-rule matcher state
   finder: {
-    selectedTags: new Set(),
+    // Map<genreName, "match" | "must" | "exclude">
+    genreStates: new Map(),
+    // Strict always-enforced Era & Rating rules
+    mustEras: new Set(),
+    mustAcclaimed: false,
     scope: "all",
     seenKeys: [],
     currentMatch: null,
@@ -705,12 +709,17 @@ async function togglePin() {
 // ============================================================================
 const trailerStreamCache = new Map();
 
-function resolveTrailerStreamCached(youtubeKey) {
+function resolveTrailerStreamCached(youtubeKey, meta = {}) {
   if (!youtubeKey) return Promise.reject(new Error("Missing trailer key"));
   if (trailerStreamCache.has(youtubeKey)) {
     return trailerStreamCache.get(youtubeKey);
   }
-  const p = invoke("resolve_cinema_trailer", { youtubeKey }).catch((err) => {
+  const p = invoke("resolve_cinema_trailer", {
+    youtubeKey,
+    fallbackKeys: Array.isArray(meta.fallbackKeys) ? meta.fallbackKeys : [],
+    movieTitle: meta.movieTitle || null,
+    movieYear: meta.movieYear ? String(meta.movieYear) : null,
+  }).catch((err) => {
     trailerStreamCache.delete(youtubeKey);
     throw err;
   });
@@ -718,7 +727,7 @@ function resolveTrailerStreamCached(youtubeKey) {
   return p;
 }
 
-async function openTrailerModal(trailer, title) {
+async function openTrailerModal(trailer, title, extra = {}) {
   const ytKey = trailer.key || extractYouTubeKey(trailer.url);
   const watchUrl = trailer.url || (ytKey ? `https://www.youtube.com/watch?v=${ytKey}` : "");
   if (!ytKey && !watchUrl) return;
@@ -750,7 +759,11 @@ async function openTrailerModal(trailer, title) {
   }
 
   try {
-    const stream = await resolveTrailerStreamCached(ytKey);
+    const stream = await resolveTrailerStreamCached(ytKey, {
+      fallbackKeys: extra.fallbackKeys || [],
+      movieTitle: title,
+      movieYear: extra.year || null,
+    });
     if (!state.singleTrailerActive || gen !== state.preshow.playGen) return;
     loadingEl.hidden = true;
     await mountNative1080pTrailerStream(stream, {
@@ -1110,11 +1123,17 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
 
   if (trailers.length > 0) {
     const primaryTrailer = trailers[0];
+    const fallbackKeys = trailers
+      .slice(1, 4)
+      .map((t) => t.key || extractYouTubeKey(t.url))
+      .filter(Boolean);
     const btnTrailer = document.createElement("button");
     btnTrailer.type = "button";
     btnTrailer.className = "ui-btn";
     btnTrailer.textContent = "Watch Trailer";
-    btnTrailer.addEventListener("click", () => openTrailerModal(primaryTrailer, title));
+    btnTrailer.addEventListener("click", () =>
+      openTrailerModal(primaryTrailer, title, { fallbackKeys, year })
+    );
     ctaContainer.appendChild(btnTrailer);
   }
 
@@ -1329,58 +1348,156 @@ function renderFinderWatchlist() {
   grid.appendChild(frag);
 }
 
+function getFinderGenreBuckets() {
+  const matchGenres = [];
+  const mustGenres = [];
+  const excludeGenres = [];
+  for (const [g, mode] of state.finder.genreStates.entries()) {
+    if (mode === "match") matchGenres.push(g);
+    else if (mode === "must") mustGenres.push(g);
+    else if (mode === "exclude") excludeGenres.push(g);
+  }
+  return { matchGenres, mustGenres, excludeGenres };
+}
+
 function updateFinderHeaderTelemetry() {
-  const count = state.finder.selectedTags.size;
-  const minReq = count === 0 ? 0 : Math.ceil(count / 2);
+  const { matchGenres, mustGenres, excludeGenres } = getFinderGenreBuckets();
+  const eras = [...state.finder.mustEras];
+  const acclaimed = state.finder.mustAcclaimed;
+  const softCount = matchGenres.length;
+  const minReq = softCount === 0 ? 0 : Math.ceil(softCount / 2);
+
   const tagEl = document.getElementById("finderThresholdTag");
   const histEl = document.getElementById("finderHistoryTag");
 
   if (tagEl) {
-    if (count === 0) {
-      tagEl.textContent = "0 TAGS SELECTED · PURE SURPRISE ROLL";
-    } else {
-      tagEl.textContent = `${count} TAG${count === 1 ? "" : "S"} · MATCHES AT LEAST ${minReq} OF ${count} (≥50%)`;
+    const parts = [];
+    if (mustGenres.length > 0) {
+      parts.push(`${mustGenres.length} ★ MUST`);
     }
+    if (softCount > 0) {
+      parts.push(`≥${minReq}/${softCount} MATCH`);
+    }
+    if (excludeGenres.length > 0) {
+      parts.push(`${excludeGenres.length} EXCLUDED`);
+    }
+    if (eras.length > 0) {
+      parts.push(eras.join(" / ").toUpperCase());
+    }
+    if (acclaimed) {
+      parts.push("★ 7.5+ REQUIRED");
+    }
+    tagEl.textContent =
+      parts.length === 0 ? "0 FILTERS · PURE SURPRISE ROLL" : parts.join(" · ");
   }
   if (histEl) {
     histEl.textContent = `${state.finder.seenKeys.length} ROLLED`;
   }
 }
 
-function initFinderTagsUI() {
-  const grid = document.getElementById("finderTagsGrid");
-  if (!grid) return;
-  grid.innerHTML = "";
-  const frag = document.createDocumentFragment();
+function syncGenreChipDOM(btn, tag, mode) {
+  btn.classList.remove("is-match", "is-must", "is-exclude");
+  if (mode === "match") {
+    btn.classList.add("is-match");
+    btn.innerHTML = `<span class="fs-tag-chip-pip"></span><span>${esc(tag)}</span>`;
+  } else if (mode === "must") {
+    btn.classList.add("is-must");
+    btn.innerHTML = `<span class="fs-tag-chip-pip"></span><span>★ ${esc(tag)}</span><span class="fs-tag-chip-badge">MUST</span>`;
+  } else if (mode === "exclude") {
+    btn.classList.add("is-exclude");
+    btn.innerHTML = `<span class="fs-tag-chip-pip"></span><span>✕ ${esc(tag)}</span>`;
+  } else {
+    btn.innerHTML = `<span class="fs-tag-chip-pip"></span><span>${esc(tag)}</span>`;
+  }
+}
 
-  const makeChip = (tag, isVibe) => {
+function syncRuleChipDOM(btn, rule, active) {
+  btn.classList.toggle("active", active);
+  if (active) {
+    btn.innerHTML = `<span class="fs-tag-chip-pip"></span><span>★ ${esc(rule)}</span><span class="fs-tag-chip-badge">MUST</span>`;
+  } else {
+    btn.innerHTML = `<span class="fs-tag-chip-pip"></span><span>${esc(rule)}</span>`;
+  }
+}
+
+function initFinderTagsUI() {
+  const genreGrid = document.getElementById("finderTagsGrid");
+  const rulesGrid = document.getElementById("finderRulesGrid");
+  if (!genreGrid) return;
+
+  genreGrid.innerHTML = "";
+  const genreFrag = document.createDocumentFragment();
+
+  for (const tag of FINDER_GENRE_TAGS) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `fs-tag-chip${isVibe ? " is-vibe" : ""}`;
+    btn.className = "fs-tag-chip";
     btn.dataset.tag = tag;
-    btn.innerHTML = `<span class="fs-tag-chip-pip"></span><span>${esc(tag)}</span>`;
+    btn.title = "1 click: Match (≥50%) · 2 clicks: ★ Must contain · 3rd click: Off · Right-click: ✕ Exclude";
+    syncGenreChipDOM(btn, tag, null);
+
+    // Left-click cycles: Off -> Match -> ★ Must -> Off
     btn.addEventListener("click", () => {
-      // Toggle in place (zero DOM teardown!) and reset seen roll history for the new tag combo
-      if (state.finder.selectedTags.has(tag)) {
-        state.finder.selectedTags.delete(tag);
-        btn.classList.remove("active");
-      } else {
-        state.finder.selectedTags.add(tag);
-        btn.classList.add("active");
-      }
+      const cur = state.finder.genreStates.get(tag) || null;
+      const next = cur === null ? "match" : cur === "match" ? "must" : null;
+      if (next) state.finder.genreStates.set(tag, next);
+      else state.finder.genreStates.delete(tag);
+      syncGenreChipDOM(btn, tag, next);
       state.finder.seenKeys = [];
       updateFinderHeaderTelemetry();
     });
-    return btn;
-  };
 
-  for (const g of FINDER_GENRE_TAGS) {
-    frag.appendChild(makeChip(g, false));
+    // Right-click toggles strict Exclude (✕)
+    btn.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const cur = state.finder.genreStates.get(tag) || null;
+      const next = cur === "exclude" ? null : "exclude";
+      if (next) state.finder.genreStates.set(tag, next);
+      else state.finder.genreStates.delete(tag);
+      syncGenreChipDOM(btn, tag, next);
+      state.finder.seenKeys = [];
+      updateFinderHeaderTelemetry();
+    });
+
+    genreFrag.appendChild(btn);
   }
-  for (const v of FINDER_VIBE_TAGS) {
-    frag.appendChild(makeChip(v, true));
+  genreGrid.appendChild(genreFrag);
+
+  if (rulesGrid) {
+    rulesGrid.innerHTML = "";
+    const rulesFrag = document.createDocumentFragment();
+    for (const rule of FINDER_VIBE_TAGS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fs-tag-chip is-rule";
+      btn.dataset.rule = rule;
+      btn.title = "Strict filter — always enforced when active";
+      syncRuleChipDOM(btn, rule, false);
+
+      btn.addEventListener("click", () => {
+        let nowActive = false;
+        if (rule === "Acclaimed (7.5+)") {
+          state.finder.mustAcclaimed = !state.finder.mustAcclaimed;
+          nowActive = state.finder.mustAcclaimed;
+        } else {
+          if (state.finder.mustEras.has(rule)) {
+            state.finder.mustEras.delete(rule);
+            nowActive = false;
+          } else {
+            state.finder.mustEras.add(rule);
+            nowActive = true;
+          }
+        }
+        syncRuleChipDOM(btn, rule, nowActive);
+        state.finder.seenKeys = [];
+        updateFinderHeaderTelemetry();
+      });
+
+      rulesFrag.appendChild(btn);
+    }
+    rulesGrid.appendChild(rulesFrag);
   }
-  grid.appendChild(frag);
+
   updateFinderHeaderTelemetry();
 }
 
@@ -1419,12 +1536,19 @@ function renderFinderResultCard(match) {
   });
 
   const facts = [];
+  const mustHits = match.matchedMustGenres || [];
+  const ruleHits = match.matchedRules || [];
+  if (mustHits.length > 0 || ruleHits.length > 0) {
+    facts.push(
+      `<span class="fs-badge is-available">★ ${mustHits.length + ruleHits.length} Must Rule${mustHits.length + ruleHits.length === 1 ? "" : "s"} Met</span>`
+    );
+  }
   if (match.totalSelectedTags > 0) {
     const pct = Math.round((match.matchedTags.length / match.totalSelectedTags) * 100);
     facts.push(
-      `<span class="fs-badge is-available">Matched ${match.matchedTags.length}/${match.totalSelectedTags} Tags (${pct}%)</span>`
+      `<span class="fs-badge is-available">Matched ${match.matchedTags.length}/${match.totalSelectedTags} Soft Tags (${pct}%)</span>`
     );
-  } else {
+  } else if (mustHits.length === 0 && ruleHits.length === 0) {
     facts.push(`<span class="fs-badge is-processing">Random Surprise Pick</span>`);
   }
   if (badge) facts.push(`<span class="fs-badge ${badge.cls}">${esc(badge.text)}</span>`);
@@ -1438,27 +1562,33 @@ function renderFinderResultCard(match) {
     facts.push(`<span class="ui-pill">★ ${match.rating.toFixed(1)}</span>`);
   }
 
-  // Build visual tag-hit vs tag-miss breakdown
-  const selectedArr = [...state.finder.selectedTags];
+  // Build visual Must / Rule / Soft-Match / Extra-Genre breakdown
+  const { matchGenres } = getFinderGenreBuckets();
   const hitSet = new Set(match.matchedTags || []);
-  let tagBreakdownHtml = "";
-  if (selectedArr.length > 0) {
-    const chips = selectedArr.map((t) =>
-      hitSet.has(t)
-        ? `<span class="fs-match-chip is-hit">✓ ${esc(t)}</span>`
-        : `<span class="fs-match-chip is-miss">${esc(t)}</span>`
-    );
-    for (const g of match.genres || []) {
-      if (!state.finder.selectedTags.has(g)) {
-        chips.push(`<span class="fs-genre-chip">${esc(g)}</span>`);
-      }
-    }
-    tagBreakdownHtml = `<div class="fs-finder-match-row">${chips.join("")}</div>`;
-  } else if (match.genres?.length > 0) {
-    tagBreakdownHtml = `<div class="fs-detail-genres">${match.genres
-      .map((g) => `<span class="fs-genre-chip">${esc(g)}</span>`)
-      .join("")}</div>`;
+  const shownGenres = new Set([...mustHits, ...matchGenres]);
+  const chips = [];
+
+  for (const mg of mustHits) {
+    chips.push(`<span class="fs-match-chip is-must">★ ${esc(mg)}</span>`);
   }
+  for (const rl of ruleHits) {
+    chips.push(`<span class="fs-match-chip is-rule-hit">★ ${esc(rl)}</span>`);
+  }
+  for (const sg of matchGenres) {
+    chips.push(
+      hitSet.has(sg)
+        ? `<span class="fs-match-chip is-hit">✓ ${esc(sg)}</span>`
+        : `<span class="fs-match-chip is-miss">${esc(sg)}</span>`
+    );
+  }
+  for (const g of match.genres || []) {
+    const norm = g === "Science Fiction" ? "Sci-Fi" : g;
+    if (!shownGenres.has(g) && !shownGenres.has(norm)) {
+      chips.push(`<span class="fs-genre-chip">${esc(g)}</span>`);
+    }
+  }
+  const tagBreakdownHtml =
+    chips.length > 0 ? `<div class="fs-finder-match-row">${chips.join("")}</div>` : "";
 
   const posterHtml = match.posterUrl
     ? `<img src="${esc(match.posterUrl)}" alt="${esc(match.title)}" />`
@@ -1595,7 +1725,8 @@ function renderFinderResultCard(match) {
           key: match.trailerKey || "",
           url: match.trailerUrl || "",
         },
-        match.title
+        match.title,
+        { year: match.year, fallbackKeys: match.trailerFallbackKeys || [] }
       )
     );
     ctas.appendChild(btnTr);
@@ -1638,9 +1769,13 @@ async function rollFinderMovie() {
   if (!state.seerrConnected && !state.jellyfinConnected) {
     throw new Error("Connect Seerr or Jellyfin in Settings first");
   }
-  const selectedTags = [...state.finder.selectedTags];
+  const { matchGenres, mustGenres, excludeGenres } = getFinderGenreBuckets();
   const res = await invoke("find_random_movie", {
-    selectedTags,
+    matchGenres,
+    mustGenres,
+    excludeGenres,
+    mustEras: [...state.finder.mustEras],
+    mustAcclaimed: Boolean(state.finder.mustAcclaimed),
     scope: state.finder.scope,
     excludeKeys: state.finder.seenKeys,
   });
@@ -3092,7 +3227,11 @@ function preloadUpcomingPreshowTrailers() {
   const nextItem = ps.queue[nextIdx];
   if (!nextItem || ps.failedKeys.has(nextItem.youtubeKey)) return;
 
-  resolveTrailerStreamCached(nextItem.youtubeKey)
+  resolveTrailerStreamCached(nextItem.youtubeKey, {
+    fallbackKeys: nextItem.fallbackKeys || [],
+    movieTitle: nextItem.title,
+    movieYear: nextItem.year,
+  })
     .then((stream) => {
       if (!ps.active) return;
       if (preloadVideoEl && preloadVideoEl.src !== stream.videoUrl) {
@@ -3110,7 +3249,11 @@ function preloadUpcomingPreshowTrailers() {
   const afterIdx = (nextIdx + 1) % ps.queue.length;
   const afterItem = ps.queue[afterIdx];
   if (afterItem && !ps.failedKeys.has(afterItem.youtubeKey)) {
-    resolveTrailerStreamCached(afterItem.youtubeKey).catch(() => {});
+    resolveTrailerStreamCached(afterItem.youtubeKey, {
+      fallbackKeys: afterItem.fallbackKeys || [],
+      movieTitle: afterItem.title,
+      movieYear: afterItem.year,
+    }).catch(() => {});
   }
 }
 
@@ -3314,7 +3457,11 @@ async function loadCurrentPreshowTrailer() {
   }
 
   try {
-    const stream = await resolveTrailerStreamCached(current.youtubeKey);
+    const stream = await resolveTrailerStreamCached(current.youtubeKey, {
+      fallbackKeys: current.fallbackKeys || [],
+      movieTitle: current.title,
+      movieYear: current.year,
+    });
     if (!ps.active || gen !== ps.playGen) return;
     loadingEl.hidden = true;
 
@@ -3804,9 +3951,16 @@ async function boot() {
   });
 
   document.getElementById("btnFinderClearTags").addEventListener("click", () => {
-    state.finder.selectedTags.clear();
+    state.finder.genreStates.clear();
+    state.finder.mustEras.clear();
+    state.finder.mustAcclaimed = false;
     state.finder.seenKeys = [];
-    document.querySelectorAll("#finderTagsGrid .fs-tag-chip.active").forEach((c) => c.classList.remove("active"));
+    document.querySelectorAll("#finderTagsGrid .fs-tag-chip").forEach((btn) => {
+      syncGenreChipDOM(btn, btn.dataset.tag, null);
+    });
+    document.querySelectorAll("#finderRulesGrid .fs-tag-chip").forEach((btn) => {
+      syncRuleChipDOM(btn, btn.dataset.rule, false);
+    });
     updateFinderHeaderTelemetry();
   });
 

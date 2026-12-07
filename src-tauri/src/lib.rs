@@ -651,19 +651,31 @@ async fn get_cinema_trailers(
     );
 
     let mut seen_keys = std::collections::HashSet::new();
-    let mut pool = Vec::new();
+    let mut seen_movies = std::collections::HashSet::new();
+    let mut pool: Vec<seerr::CinemaTrailerItem> = Vec::new();
+
+    let mut push_unique_movie = |t: seerr::CinemaTrailerItem| {
+        let movie_sig = if let Some(tid) = t.tmdb_id {
+            format!("tmdb:{tid}")
+        } else {
+            format!("title:{}:{}", t.title.trim().to_ascii_lowercase(), t.year.trim())
+        };
+        if !seen_movies.insert(movie_sig) {
+            return;
+        }
+        if seen_keys.insert(t.youtube_key.clone()) {
+            pool.push(t);
+        }
+    };
+
     if let Ok(list) = seerr_res {
         for t in list {
-            if seen_keys.insert(t.youtube_key.clone()) {
-                pool.push(t);
-            }
+            push_unique_movie(t);
         }
     }
     if let Ok(list) = jf_res {
         for t in list {
-            if seen_keys.insert(t.youtube_key.clone()) {
-                pool.push(t);
-            }
+            push_unique_movie(t);
         }
     }
 
@@ -688,14 +700,30 @@ async fn resolve_cinema_trailer(
     app: AppHandle,
     state: State<'_, AppState>,
     youtube_key: String,
+    fallback_keys: Option<Vec<String>>,
+    movie_title: Option<String>,
+    movie_year: Option<String>,
 ) -> Result<trailers::ResolvedTrailerStream, String> {
-    trailers::resolve_trailer_stream(&app, &state.http, &youtube_key).await
+    trailers::resolve_trailer_stream(
+        &app,
+        &state.http,
+        &youtube_key,
+        fallback_keys.unwrap_or_default(),
+        movie_title,
+        movie_year,
+    )
+    .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn find_random_movie(
     state: State<'_, AppState>,
-    selected_tags: Vec<String>,
+    match_genres: Vec<String>,
+    must_genres: Vec<String>,
+    exclude_genres: Vec<String>,
+    must_eras: Vec<String>,
+    must_acclaimed: bool,
     scope: String,
     exclude_keys: Vec<String>,
 ) -> Result<seerr::RandomMovieMatch, String> {
@@ -705,7 +733,11 @@ async fn find_random_movie(
     seerr::find_random_movie_by_tags(
         &state.http,
         &servers,
-        &selected_tags,
+        &match_genres,
+        &must_genres,
+        &exclude_genres,
+        &must_eras,
+        must_acclaimed,
         &scope,
         &exclude_keys,
         lib_candidates,

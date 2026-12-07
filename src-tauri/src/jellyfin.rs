@@ -627,10 +627,25 @@ pub async fn get_item_detail(
         .get("RemoteTrailers")
         .and_then(|a| a.as_array())
         .and_then(|arr| {
-            arr.iter()
-                .filter_map(|t| t.get("Url").and_then(|x| x.as_str()))
-                .find(|u| u.contains("youtube.com") || u.contains("youtu.be"))
-                .map(|u| u.to_string())
+            let mut best: Option<(i32, String)> = None;
+            for t in arr {
+                let Some(u) = t.get("Url").and_then(|x| x.as_str()) else {
+                    continue;
+                };
+                if !(u.contains("youtube.com") || u.contains("youtu.be")) {
+                    continue;
+                }
+                let tname = t.get("Name").and_then(|x| x.as_str()).unwrap_or("Official Trailer");
+                let Some(score) =
+                    crate::trailers::score_metadata_trailer_entry(tname, "Trailer", None, None)
+                else {
+                    continue;
+                };
+                if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+                    best = Some((score, u.to_string()));
+                }
+            }
+            best.map(|(_, u)| u)
         });
 
     let mut directors = Vec::new();
@@ -1339,6 +1354,7 @@ pub async fn get_library_era_trailers(
                 .and_then(|p| p.year.map(|y| y.to_string()))
                 .unwrap_or_else(|| target_year.to_string());
             if let Some(rt_arr) = v.get("RemoteTrailers").and_then(|a| a.as_array()) {
+                let mut ranked: Vec<(i32, String, String)> = Vec::new();
                 for t in rt_arr {
                     if let Some(u) = t.get("Url").and_then(|x| x.as_str()) {
                         if let Some(key) = extract_youtube_id(u) {
@@ -1347,25 +1363,39 @@ pub async fn get_library_era_trailers(
                                 .and_then(|x| x.as_str())
                                 .unwrap_or("Official Trailer")
                                 .to_string();
-                            out.push(crate::seerr::CinemaTrailerItem {
-                                title: title.clone(),
-                                year: yr.clone(),
-                                trailer_name: tname,
-                                youtube_key: key.clone(),
-                                youtube_url: format!("https://www.youtube.com/watch?v={key}"),
-                                tmdb_id: parsed.as_ref().and_then(|p| p.tmdb_id),
-                                jellyfin_media_id: Some(id.to_string()),
-                                media_status: 5,
-                                rating: parsed.as_ref().and_then(|p| p.rating),
-                                overview: parsed
-                                    .as_ref()
-                                    .map(|p| p.overview.clone())
-                                    .unwrap_or_default(),
-                                poster_url: parsed.as_ref().and_then(|p| p.poster_url.clone()),
-                            });
-                            break;
+                            let Some(score) = crate::trailers::score_metadata_trailer_entry(
+                                &tname,
+                                "Trailer",
+                                None,
+                                None,
+                            ) else {
+                                continue;
+                            };
+                            ranked.push((score, tname, key));
                         }
                     }
+                }
+                ranked.sort_by(|a, b| b.0.cmp(&a.0));
+                let mut iter = ranked.into_iter();
+                if let Some((_, tname, key)) = iter.next() {
+                    let fallback_keys: Vec<String> = iter.take(3).map(|(_, _, k)| k).collect();
+                    out.push(crate::seerr::CinemaTrailerItem {
+                        title: title.clone(),
+                        year: yr.clone(),
+                        trailer_name: tname,
+                        youtube_key: key.clone(),
+                        youtube_url: format!("https://www.youtube.com/watch?v={key}"),
+                        fallback_keys,
+                        tmdb_id: parsed.as_ref().and_then(|p| p.tmdb_id),
+                        jellyfin_media_id: Some(id.to_string()),
+                        media_status: 5,
+                        rating: parsed.as_ref().and_then(|p| p.rating),
+                        overview: parsed
+                            .as_ref()
+                            .map(|p| p.overview.clone())
+                            .unwrap_or_default(),
+                        poster_url: parsed.as_ref().and_then(|p| p.poster_url.clone()),
+                    });
                 }
             }
         }
