@@ -1271,8 +1271,7 @@ pub async fn get_library_era_trailers(
             ("Recursive", "true"),
             ("IncludeItemTypes", "Movie"),
             ("Years", years.as_str()),
-            ("Fields", "RemoteTrailers"),
-            ("EnableImages", "false"),
+            ("Fields", "RemoteTrailers,Overview,ProviderIds"),
             ("Limit", "40"),
         ])
         .send()
@@ -1286,18 +1285,17 @@ pub async fn get_library_era_trailers(
     if let Some(arr) = val.get("Items").and_then(|a| a.as_array()) {
         for v in arr {
             let id = v.get("Id").and_then(|x| x.as_str()).unwrap_or("");
-            if Some(id) == exclude_item_id {
+            if id.is_empty() || Some(id) == exclude_item_id {
                 continue;
             }
-            let title = v
-                .get("Name")
-                .and_then(|x| x.as_str())
-                .unwrap_or("Feature Preview")
-                .to_string();
-            let yr = v
-                .get("ProductionYear")
-                .and_then(|x| x.as_u64())
-                .map(|y| y.to_string())
+            let parsed = parse_item(&base, token, v);
+            let title = parsed
+                .as_ref()
+                .map(|p| p.title.clone())
+                .unwrap_or_else(|| "Feature Preview".to_string());
+            let yr = parsed
+                .as_ref()
+                .and_then(|p| p.year.map(|y| y.to_string()))
                 .unwrap_or_else(|| target_year.to_string());
             if let Some(rt_arr) = v.get("RemoteTrailers").and_then(|a| a.as_array()) {
                 for t in rt_arr {
@@ -1314,6 +1312,15 @@ pub async fn get_library_era_trailers(
                                 trailer_name: tname,
                                 youtube_key: key.clone(),
                                 youtube_url: format!("https://www.youtube.com/watch?v={key}"),
+                                tmdb_id: parsed.as_ref().and_then(|p| p.tmdb_id),
+                                jellyfin_media_id: Some(id.to_string()),
+                                media_status: 5,
+                                rating: parsed.as_ref().and_then(|p| p.rating),
+                                overview: parsed
+                                    .as_ref()
+                                    .map(|p| p.overview.clone())
+                                    .unwrap_or_default(),
+                                poster_url: parsed.as_ref().and_then(|p| p.poster_url.clone()),
                             });
                             break;
                         }

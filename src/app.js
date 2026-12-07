@@ -105,6 +105,7 @@ const state = {
     playGen: 0,
     featureItemId: null,
     featureTitle: "",
+    savedFeatureItem: null,
     queue: [],
     index: 0,
     failedKeys: new Set(),
@@ -1316,7 +1317,11 @@ function selectInspectorItem(item) {
   const jfId = resolveJellyfinId(item);
   const badge = statusLabel(item.mediaStatus, jfId);
 
-  statusTag.textContent = jfId
+  statusTag.textContent = item.isPreshowPreview
+    ? jfId
+      ? "TRAILER · IN LIBRARY"
+      : "NOW PREVIEWING"
+    : jfId
     ? "IN JELLYFIN"
     : badge
     ? badge.text.toUpperCase()
@@ -1419,6 +1424,29 @@ function selectInspectorItem(item) {
       );
     }
     actions.appendChild(btnReq);
+
+    if (canRequest) {
+      const btn4k = document.createElement("button");
+      btn4k.type = "button";
+      btn4k.className = "ui-btn";
+      btn4k.textContent = "Request 4K";
+      btn4k.addEventListener("click", () =>
+        runButtonAction(
+          btn4k,
+          async () => {
+            await invoke("seerr_request_media", {
+              mediaType: item.mediaType || "movie",
+              tmdbId: item.tmdbId,
+              is4k: true,
+            });
+            showToast(`Requested 4K "${item.title}" on Seerr`, "ok");
+            await loadRequests(true);
+          },
+          { pendingLabel: "REQUESTING…", okLabel: "REQUESTED ✓" }
+        )
+      );
+      actions.appendChild(btn4k);
+    }
   }
 }
 
@@ -2092,15 +2120,20 @@ function stopCompanionAndPreloadMedia() {
   }
 }
 
-function stopCinemaPreShow() {
+function stopCinemaPreShow(restoreFeatureInspector = false) {
+  const saved = state.preshow.savedFeatureItem;
   state.preshow.active = false;
   state.singleTrailerActive = false;
   state.preshow.token++;
   state.preshow.playGen++;
+  state.preshow.savedFeatureItem = null;
   stopCompanionAndPreloadMedia();
   playerStage.classList.remove("is-preshow-mode", "is-single-trailer-mode");
   const loadingEl = document.getElementById("preshowLoading");
   if (loadingEl) loadingEl.hidden = true;
+  if (restoreFeatureInspector && saved) {
+    selectInspectorItem(saved);
+  }
 }
 
 async function mountNative1080pTrailerStream(stream, { title, subtitle, gen }) {
@@ -2216,7 +2249,7 @@ async function loadCurrentPreshowTrailer() {
   const playable = ps.queue.filter((t) => !ps.failedKeys.has(t.youtubeKey));
   if (playable.length === 0) {
     const targetId = ps.featureItemId;
-    stopCinemaPreShow();
+    stopCinemaPreShow(true);
     showToast("Starting feature presentation…", "ok");
     if (targetId) playJellyfinItem(targetId, { skipPreShow: true });
     return;
@@ -2233,6 +2266,23 @@ async function loadCurrentPreshowTrailer() {
   const current = ps.queue[ps.index];
   const gen = ++ps.playGen;
   const loadingEl = document.getElementById("preshowLoading");
+
+  // Update the right-hand Inspector card to preview the CURRENT movie trailer playing!
+  selectInspectorItem({
+    key: current.tmdbId ? `tmdb:movie:${current.tmdbId}` : `trailer:${current.youtubeKey}`,
+    source: current.tmdbId ? "seerr" : "jellyfin",
+    id: current.jellyfinMediaId || undefined,
+    jellyfinMediaId: current.jellyfinMediaId || null,
+    tmdbId: current.tmdbId || null,
+    mediaType: "movie",
+    mediaStatus: current.mediaStatus || (current.jellyfinMediaId ? 5 : 1),
+    title: current.title,
+    year: current.year,
+    rating: current.rating,
+    overview: current.overview || current.trailerName || "",
+    posterUrl: current.posterUrl || null,
+    isPreshowPreview: true,
+  });
 
   // Only show loading curtain if this trailer wasn't pre-resolved yet
   const alreadyCached = trailerStreamCache.has(current.youtubeKey);
@@ -2290,6 +2340,7 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
   state.singleTrailerActive = false;
   state.preshow.featureItemId = itemId;
   state.preshow.featureTitle = title || "Feature Movie";
+  state.preshow.savedFeatureItem = state.selectedItem ? { ...state.selectedItem } : null;
   state.preshow.queue = [];
   state.preshow.index = 0;
   state.preshow.failedKeys = new Set();
@@ -2319,7 +2370,7 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
     if (!state.preshow.active || token !== state.preshow.token) return;
 
     if (!trailers || trailers.length === 0) {
-      stopCinemaPreShow();
+      stopCinemaPreShow(true);
       showToast("No era-matched trailers found — starting movie", "warn");
       await playJellyfinItem(itemId, { skipPreShow: true });
       return;
@@ -2330,7 +2381,7 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
     await loadCurrentPreshowTrailer();
   } catch (err) {
     if (!state.preshow.active || token !== state.preshow.token) return;
-    stopCinemaPreShow();
+    stopCinemaPreShow(true);
     showToast(`Skipping trailers (${err})`, "warn");
     await playJellyfinItem(itemId, { skipPreShow: true });
   }
@@ -2375,7 +2426,7 @@ async function playJellyfinItem(itemId, metaHint = null) {
       }
     }
 
-    stopCinemaPreShow();
+    stopCinemaPreShow(true);
 
     if (state.nowPlaying) {
       reportProgress("stop");
@@ -2400,6 +2451,21 @@ async function playJellyfinItem(itemId, metaHint = null) {
 
     state.nowPlaying = info;
     state.selectedAudioIndex = info.selectedAudioIndex ?? null;
+
+    if (!state.selectedItem || state.selectedItem.isPreshowPreview) {
+      selectInspectorItem({
+        key: `jf:${info.itemId}`,
+        source: "jellyfin",
+        id: info.itemId,
+        jellyfinMediaId: info.itemId,
+        mediaType: "movie",
+        mediaStatus: 5,
+        title: info.title,
+        year: info.subtitle,
+        overview: "",
+        posterUrl: info.posterUrl,
+      });
+    }
 
     document.getElementById("playerTitle").textContent = info.title;
     document.getElementById("playerSubtitle").textContent = [info.subtitle, info.playModeLabel]
@@ -2743,7 +2809,7 @@ async function boot() {
   document.getElementById("btnPreshowStartMovie").addEventListener("click", (e) => {
     e.stopPropagation();
     const targetId = state.preshow.featureItemId;
-    stopCinemaPreShow();
+    stopCinemaPreShow(true);
     if (targetId) {
       playJellyfinItem(targetId, { skipPreShow: true });
     }

@@ -861,6 +861,12 @@ pub struct CinemaTrailerItem {
     pub trailer_name: String,
     pub youtube_key: String,
     pub youtube_url: String,
+    pub tmdb_id: Option<u64>,
+    pub jellyfin_media_id: Option<String>,
+    pub media_status: u8,
+    pub rating: Option<f64>,
+    pub overview: String,
+    pub poster_url: Option<String>,
 }
 
 /// Fetches a pool of era-matched movie trailers that would have played in theaters
@@ -1025,12 +1031,40 @@ pub async fn get_era_trailers(
                 .and_then(|x| x.as_str())
                 .unwrap_or(&fallback_title)
                 .to_string();
+            let rating = d.get("voteAverage").and_then(|x| x.as_f64());
+            let overview = d
+                .get("overview")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let poster_url = d
+                .get("posterPath")
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|p| format!("{TMDB_POSTER}{p}"));
+            let media_info = d.get("mediaInfo");
+            let media_status = media_info
+                .and_then(|m| m.get("status"))
+                .and_then(|x| x.as_u64())
+                .unwrap_or(1) as u8;
+            let jellyfin_media_id = media_info
+                .and_then(|m| m.get("jellyfinMediaId").or_else(|| m.get("jellyfinMediaId4k")))
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+
             Some(CinemaTrailerItem {
                 title,
                 year: fallback_year,
                 trailer_name,
                 youtube_key,
                 youtube_url,
+                tmdb_id: Some(tmdb_id),
+                jellyfin_media_id,
+                media_status,
+                rating,
+                overview,
+                poster_url,
             })
         }));
     }
