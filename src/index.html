@@ -207,23 +207,53 @@
                 <div class="ui-row-desc" id="preshowLoadingDesc">Preparing 1080p theatrical previews</div>
               </div>
 
-              <!-- Classic Cinema "Feature Presentation" Fade-to-Black Bumper -->
+              <!-- Classic Cinema "Feature Presentation" Fade-to-Black Bumper (with Movie Poster Card!) -->
               <div class="fs-bumper-overlay" id="featureBumperOverlay" hidden>
                 <div class="fs-bumper-inner">
                   <span class="fs-bumper-pre">AND NOW</span>
                   <div class="fs-bumper-rule"></div>
                   <div class="fs-bumper-hero">OUR FEATURE PRESENTATION</div>
                   <div class="fs-bumper-rule"></div>
-                  <div class="fs-bumper-movie" id="bumperMovieTitle"></div>
+                  <div class="fs-bumper-feature-card" id="bumperFeatureCard">
+                    <div class="fs-bumper-poster" id="bumperPosterBox"></div>
+                    <div class="fs-bumper-card-info">
+                      <div class="fs-bumper-movie" id="bumperMovieTitle"></div>
+                      <div class="fs-bumper-meta" id="bumperMovieMeta"></div>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <!-- Ice Cream Break Intermission Overlay -->
+              <!-- Cute Ice Cream Break Intermission Overlay (Quick Smooth Fade after Instant Pause) -->
               <div class="fs-icecream-overlay" id="iceCreamOverlay" hidden>
                 <div class="fs-icecream-card">
-                  <span class="fs-preshow-kicker">ICE CREAM BREAK · INTERMISSION</span>
-                  <h3 class="fs-icecream-title">Time for an Ice Cream Break</h3>
-                  <div class="ui-row-desc" id="iceCreamSceneLabel">Paused cleanly at scene transition</div>
+                  <div class="fs-icecream-art" aria-hidden="true">
+                    <svg width="68" height="78" viewBox="0 0 68 78" fill="none">
+                      <!-- Sparkles -->
+                      <path d="M11 18l1.8 3.7L16.5 23.5l-3.7 1.8L11 29l-1.8-3.7L5.5 23.5l3.7-1.8L11 18z" fill="#FDE68A" opacity="0.9"/>
+                      <path d="M57 12l1.3 2.7L61 16l-2.7 1.3L57 20l-1.3-2.7L53 16l2.7-1.3L57 12z" fill="#F9A8D4" opacity="0.9"/>
+                      <!-- Waffle Cone -->
+                      <path d="M22 43L34 73L46 43H22Z" fill="#E59A4C" stroke="#F6AD55" stroke-width="1.5" stroke-linejoin="round"/>
+                      <path d="M25.5 51L39.5 43M28.5 59L43.5 50M31.5 66.5L40.5 61M42.5 51L28.5 43M39.5 59L24.5 50" stroke="#B76E22" stroke-width="1.2" stroke-linecap="round" opacity="0.65"/>
+                      <!-- Vanilla Bottom Scoop -->
+                      <circle cx="27" cy="36" r="10.5" fill="#FFFBEB"/>
+                      <circle cx="41" cy="36" r="10.5" fill="#FEF3C7"/>
+                      <!-- Strawberry Top Scoop -->
+                      <circle cx="34" cy="24" r="12.5" fill="#F472B6"/>
+                      <path d="M22 25.5c2.5 3 5.5 1 8 2.5s4.5 3.5 7.5 1.5 5.5-2 8.5-.5" stroke="#FBCFE8" stroke-width="2" stroke-linecap="round" opacity="0.7"/>
+                      <!-- Cute Sprinkles -->
+                      <line x1="29" y1="19" x2="31" y2="20.5" stroke="#FEF08A" stroke-width="2" stroke-linecap="round"/>
+                      <line x1="38" y1="21" x2="40" y2="19.5" stroke="#A7F3D0" stroke-width="2" stroke-linecap="round"/>
+                      <line x1="33" y1="27" x2="35.5" y2="27" stroke="#BAE6FD" stroke-width="2" stroke-linecap="round"/>
+                      <!-- Cherry on Top -->
+                      <path d="M34 11.5C35 6.5 39.5 4 43 4.5" stroke="#4ADE80" stroke-width="1.8" stroke-linecap="round"/>
+                      <circle cx="34" cy="12" r="4.5" fill="#EF4444"/>
+                      <circle cx="32.6" cy="10.6" r="1.2" fill="#FCA5A5"/>
+                    </svg>
+                  </div>
+                  <span class="fs-icecream-kicker">ICE CREAM BREAK</span>
+                  <h3 class="fs-icecream-title">Treat Yourself!</h3>
+                  <div class="ui-row-desc" id="iceCreamSceneLabel">Paused right on the scene cut — zero frames missed</div>
                   <div class="fs-icecream-stats">
                     <span class="ui-pill" id="iceCreamTimerPill">Break: 0:00</span>
                     <span class="ui-pill" id="iceCreamEndsPill">Ends at --:--</span>
@@ -404,149 +434,152 @@
           </section>
         </div>
 
-        <!-- SETTINGS VIEW -->
+        <!-- SETTINGS VIEW (Clean 2x2 .ui-grid-2 Dashboard Using Full Horizontal Space) -->
         <div class="ui-stack" data-pane="settings" hidden>
-          <section class="ui-settings-group">
-            <div class="ui-section-title">Jellyfin Server</div>
-            <form class="ui-settings-row" style="display: block;" autocomplete="off" onsubmit="return false">
-              <div class="fs-form-grid">
-                <div class="fs-field">
-                  <label class="ui-field-label" for="inpJellyfinUrl">Server URL</label>
-                  <input type="url" class="ui-input" id="inpJellyfinUrl" placeholder="http://192.168.1.50:8096" />
+          <div class="ui-grid-2">
+            <section class="ui-settings-group">
+              <div class="ui-section-title">Jellyfin Server</div>
+              <form class="ui-settings-row fs-settings-form-row" autocomplete="off" onsubmit="return false">
+                <div class="fs-form-grid">
+                  <div class="fs-field">
+                    <label class="ui-field-label" for="inpJellyfinUrl">Server URL</label>
+                    <input type="url" class="ui-input" id="inpJellyfinUrl" placeholder="http://192.168.1.50:8096" />
+                  </div>
+                  <div class="fs-field">
+                    <label class="ui-field-label" for="inpJellyfinUser">Username</label>
+                    <input type="text" class="ui-input" id="inpJellyfinUser" autocomplete="username" placeholder="your-username" />
+                  </div>
+                  <div class="fs-field">
+                    <label class="ui-field-label" for="inpJellyfinPass">Password (for Sign In)</label>
+                    <input type="password" class="ui-input" id="inpJellyfinPass" autocomplete="current-password" placeholder="••••••••" />
+                  </div>
+                  <div class="fs-field">
+                    <label class="ui-field-label" for="inpJellyfinToken">Access Token (Auto-filled)</label>
+                    <input type="password" class="ui-input" id="inpJellyfinToken" autocomplete="off" placeholder="Optional API key or token" />
+                  </div>
                 </div>
-                <div class="fs-field">
-                  <label class="ui-field-label" for="inpJellyfinUser">Username</label>
-                  <input type="text" class="ui-input" id="inpJellyfinUser" autocomplete="username" placeholder="your-username" />
+                <div class="fs-toolbar" style="margin-top: 10px; justify-content: space-between;">
+                  <span class="ui-row-desc" id="jellyfinStatusDesc">Not signed in</span>
+                  <div class="ui-settings-row-actions">
+                    <button type="button" class="ui-btn ui-btn--row" id="btnTestJellyfin">Test</button>
+                    <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInJellyfin">Sign In</button>
+                  </div>
                 </div>
-                <div class="fs-field">
-                  <label class="ui-field-label" for="inpJellyfinPass">Password (for Sign In)</label>
-                  <input type="password" class="ui-input" id="inpJellyfinPass" autocomplete="current-password" placeholder="••••••••" />
-                </div>
-                <div class="fs-field">
-                  <label class="ui-field-label" for="inpJellyfinToken">Access Token (Auto-filled on Sign In)</label>
-                  <input type="password" class="ui-input" id="inpJellyfinToken" autocomplete="off" placeholder="Optional API key or token" />
-                </div>
-              </div>
-              <div class="fs-toolbar" style="margin-top: 10px; justify-content: space-between;">
-                <span class="ui-row-desc" id="jellyfinStatusDesc">Not signed in</span>
-                <div class="ui-settings-row-actions">
-                  <button type="button" class="ui-btn ui-btn--row" id="btnTestJellyfin">Test</button>
-                  <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInJellyfin">Sign In</button>
-                </div>
-              </div>
-            </form>
-          </section>
+              </form>
+            </section>
 
-          <section class="ui-settings-group">
-            <div class="ui-section-title">Seerr / Jellyseerr Server</div>
-            <form class="ui-settings-row" style="display: block;" autocomplete="off" onsubmit="return false">
-              <div class="fs-form-grid">
-                <div class="fs-field">
-                  <label class="ui-field-label" for="inpSeerrUrl">Seerr URL</label>
-                  <input type="url" class="ui-input" id="inpSeerrUrl" placeholder="http://192.168.1.50:5055" />
+            <section class="ui-settings-group">
+              <div class="ui-section-title">Seerr / Jellyseerr Server</div>
+              <form class="ui-settings-row fs-settings-form-row" autocomplete="off" onsubmit="return false">
+                <div class="fs-form-grid">
+                  <div class="fs-field">
+                    <label class="ui-field-label" for="inpSeerrUrl">Seerr URL</label>
+                    <input type="url" class="ui-input" id="inpSeerrUrl" placeholder="http://192.168.1.50:5055" />
+                  </div>
+                  <div class="fs-field">
+                    <label class="ui-field-label" for="inpSeerrUser">Jellyfin Username or Email</label>
+                    <input type="text" class="ui-input" id="inpSeerrUser" autocomplete="username" placeholder="Same as Jellyfin username" />
+                  </div>
+                  <div class="fs-field">
+                    <label class="ui-field-label" for="inpSeerrPass">Password (for Sign In)</label>
+                    <input type="password" class="ui-input" id="inpSeerrPass" autocomplete="current-password" placeholder="••••••••" />
+                  </div>
+                  <div class="fs-field">
+                    <label class="ui-field-label" for="inpSeerrKey">Admin API Key (Optional)</label>
+                    <input type="password" class="ui-input" id="inpSeerrKey" autocomplete="off" placeholder="Optional if signed in" />
+                  </div>
                 </div>
-                <div class="fs-field">
-                  <label class="ui-field-label" for="inpSeerrUser">Jellyfin Username or Seerr Email</label>
-                  <input type="text" class="ui-input" id="inpSeerrUser" autocomplete="username" placeholder="Same as Jellyfin username" />
+                <div class="fs-toolbar" style="margin-top: 10px; justify-content: space-between;">
+                  <span class="ui-row-desc" id="seerrStatusDesc">Not signed in</span>
+                  <div class="ui-settings-row-actions">
+                    <button type="button" class="ui-btn ui-btn--row" id="btnTestSeerr">Test</button>
+                    <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInSeerr">Sign In</button>
+                    <button type="button" class="ui-btn ui-btn--row" id="btnSaveServers">Save</button>
+                  </div>
                 </div>
-                <div class="fs-field">
-                  <label class="ui-field-label" for="inpSeerrPass">Password (for Sign In)</label>
-                  <input type="password" class="ui-input" id="inpSeerrPass" autocomplete="current-password" placeholder="••••••••" />
-                </div>
-                <div class="fs-field">
-                  <label class="ui-field-label" for="inpSeerrKey">Admin API Key (Optional)</label>
-                  <input type="password" class="ui-input" id="inpSeerrKey" autocomplete="off" placeholder="Optional if signed in with user account" />
-                </div>
-              </div>
-              <div class="fs-toolbar" style="margin-top: 10px; justify-content: space-between;">
-                <span class="ui-row-desc" id="seerrStatusDesc">Not signed in</span>
-                <div class="ui-settings-row-actions">
-                  <button type="button" class="ui-btn ui-btn--row" id="btnTestSeerr">Test</button>
-                  <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInSeerr">Sign In</button>
-                  <button type="button" class="ui-btn ui-btn--row" id="btnSaveServers">Save</button>
-                </div>
-              </div>
-            </form>
-          </section>
+              </form>
+            </section>
+          </div>
 
-          <section class="ui-settings-group">
-            <div class="ui-section-title">Cinema &amp; Playback</div>
-            <div class="ui-settings-row">
-              <div>
-                <div class="ui-row-title">Watch Trailers</div>
-                <div class="ui-row-desc">Ask to play random era-matched cinema trailers before starting a movie</div>
-              </div>
-              <button type="button" class="ui-switch" id="swWatchTrailers" role="switch" aria-checked="false" aria-label="Watch Trailers"></button>
-            </div>
-
-            <!-- Conditional sub-settings revealed ONLY when Watch Trailers is enabled -->
-            <div class="fs-subsettings-wrap" id="watchTrailersSubGroup" hidden>
-              <div class="ui-settings-row fs-subsettings-row">
+          <div class="ui-grid-2">
+            <section class="ui-settings-group">
+              <div class="ui-section-title">Cinema Experience</div>
+              <div class="ui-settings-row">
                 <div>
-                  <div class="ui-row-title">Auto-Start Movie</div>
-                  <div class="ui-row-desc">Roll into the movie automatically after a set number of trailers</div>
+                  <div class="ui-row-title">Watch Trailers</div>
+                  <div class="ui-row-desc">Ask to play era-matched trailers before movies</div>
                 </div>
-                <select class="ui-select" id="selTrailerAutoCount">
-                  <option value="0">Manual (Until I Press Start)</option>
-                  <option value="1">After 1 Trailer</option>
-                  <option value="2">After 2 Trailers</option>
-                  <option value="3">After 3 Trailers</option>
-                  <option value="4">After 4 Trailers</option>
-                  <option value="5">After 5 Trailers</option>
-                </select>
+                <button type="button" class="ui-switch" id="swWatchTrailers" role="switch" aria-checked="false" aria-label="Watch Trailers"></button>
               </div>
-              <div class="ui-settings-row fs-subsettings-row">
+
+              <!-- Conditional sub-settings revealed ONLY when Watch Trailers is enabled -->
+              <div class="fs-subsettings-wrap" id="watchTrailersSubGroup" hidden>
+                <div class="ui-settings-row fs-subsettings-row">
+                  <div>
+                    <div class="ui-row-title">Auto-Start Movie</div>
+                    <div class="ui-row-desc">Roll into the feature film after N trailers</div>
+                  </div>
+                  <select class="ui-select" id="selTrailerAutoCount">
+                    <option value="0">Manual (Press Start)</option>
+                    <option value="1">After 1 Trailer</option>
+                    <option value="2">After 2 Trailers</option>
+                    <option value="3">After 3 Trailers</option>
+                    <option value="4">After 4 Trailers</option>
+                    <option value="5">After 5 Trailers</option>
+                  </select>
+                </div>
+                <div class="ui-settings-row fs-subsettings-row">
+                  <div>
+                    <div class="ui-row-title">Feature Presentation Bumper</div>
+                    <div class="ui-row-desc">Cinema fade-to-black movie card before playback</div>
+                  </div>
+                  <button type="button" class="ui-switch on" id="swFeatureBumper" role="switch" aria-checked="true" aria-label="Feature Presentation Bumper"></button>
+                </div>
+              </div>
+
+              <div class="ui-settings-row">
                 <div>
-                  <div class="ui-row-title">Feature Presentation Bumper</div>
-                  <div class="ui-row-desc">Cinema fade-to-black title bumper before the movie begins</div>
+                  <div class="ui-row-title">Ice Cream Break</div>
+                  <div class="ui-row-desc">Pause on the first scene cut after your target %</div>
                 </div>
-                <button type="button" class="ui-switch on" id="swFeatureBumper" role="switch" aria-checked="true" aria-label="Feature Presentation Bumper"></button>
+                <button type="button" class="ui-switch" id="swIceCreamBreak" role="switch" aria-checked="false" aria-label="Ice Cream Break"></button>
               </div>
-            </div>
 
-            <div class="ui-settings-row">
-              <div>
-                <div class="ui-row-title">Ice Cream Break</div>
-                <div class="ui-row-desc">Pause automatically on the first Jellyfin scene change after your target percentage</div>
+              <!-- Conditional % target slider revealed ONLY when Ice Cream Break is enabled -->
+              <div class="ui-settings-row fs-subsettings-row fs-subsettings-slider" id="iceCreamSubRow" hidden>
+                <div class="ui-field-row" style="margin-bottom: 8px;">
+                  <span class="ui-field-label">Break Target (first scene notch after %)</span>
+                  <span class="ui-readout" id="iceCreamPctReadout">50<span class="ui-unit">%</span></span>
+                </div>
+                <input type="range" class="ui-slider fs-full-width-slider" id="iceCreamPctSlider" min="0" max="100" step="1" value="50" data-reset-value="50" />
               </div>
-              <button type="button" class="ui-switch" id="swIceCreamBreak" role="switch" aria-checked="false" aria-label="Ice Cream Break"></button>
-            </div>
+            </section>
 
-            <!-- Conditional % target slider revealed ONLY when Ice Cream Break is enabled -->
-            <div class="ui-settings-row fs-subsettings-row fs-subsettings-slider" id="iceCreamSubRow" hidden>
-              <div class="ui-field-row" style="margin-bottom: 6px;">
-                <span class="ui-field-label">Ice Cream Break Target (pauses at first scene notch after this point)</span>
-                <span class="ui-readout" id="iceCreamPctReadout">50<span class="ui-unit">%</span></span>
+            <section class="ui-settings-group">
+              <div class="ui-section-title">Playback &amp; Appearance</div>
+              <div class="ui-settings-row">
+                <div>
+                  <div class="ui-row-title">Theme</div>
+                  <div class="ui-row-desc">Console palette and surface finish</div>
+                </div>
+                <select class="ui-select" id="themeSelect"></select>
               </div>
-              <input type="range" class="ui-slider" id="iceCreamPctSlider" min="0" max="100" step="1" value="50" data-reset-value="50" />
-            </div>
-
-            <div class="ui-settings-row">
-              <div>
-                <div class="ui-row-title">MPV Executable Path</div>
-                <div class="ui-row-desc">Command or full path used by Open in MPV</div>
+              <div class="ui-settings-row">
+                <div>
+                  <div class="ui-row-title">MPV Executable Path</div>
+                  <div class="ui-row-desc">Command or path for Open in MPV</div>
+                </div>
+                <input type="text" class="ui-input" id="inpMpvPath" style="width: 170px;" placeholder="mpv" />
               </div>
-              <input type="text" class="ui-input" id="inpMpvPath" style="width: 240px;" placeholder="mpv" />
-            </div>
-            <div class="ui-settings-row">
-              <div>
-                <div class="ui-row-title">Sync Watch Progress</div>
-                <div class="ui-row-desc">Report playback position back to Jellyfin</div>
+              <div class="ui-settings-row">
+                <div>
+                  <div class="ui-row-title">Sync Watch Progress</div>
+                  <div class="ui-row-desc">Report playback position back to Jellyfin</div>
+                </div>
+                <button type="button" class="ui-switch on" id="swSyncProgress" role="switch" aria-checked="true" aria-label="Sync Watch Progress"></button>
               </div>
-              <button type="button" class="ui-switch on" id="swSyncProgress" role="switch" aria-checked="true" aria-label="Sync Watch Progress"></button>
-            </div>
-          </section>
-
-          <section class="ui-settings-group">
-            <div class="ui-section-title">Appearance</div>
-            <div class="ui-settings-row">
-              <div>
-                <div class="ui-row-title">Theme</div>
-                <div class="ui-row-desc">Console palette and surface finish</div>
-              </div>
-              <select class="ui-select" id="themeSelect"></select>
-            </div>
-          </section>
+            </section>
+          </div>
         </div>
       </main>
 

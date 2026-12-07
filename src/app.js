@@ -106,6 +106,7 @@ const state = {
     playGen: 0,
     featureItemId: null,
     featureTitle: "",
+    featureMeta: null,
     savedFeatureItem: null,
     queue: [],
     index: 0,
@@ -967,6 +968,10 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
         title,
         year: year ? Number(year) : undefined,
         tmdbId: discoveredTmdb,
+        posterUrl,
+        rating,
+        overview,
+        runtimeMinutes: runtimeMin,
       })
     );
     ctaContainer.appendChild(btnPlay);
@@ -1406,6 +1411,9 @@ function selectInspectorItem(item) {
         title: item.title,
         year: item.year ? Number(item.year) : undefined,
         tmdbId: item.tmdbId,
+        posterUrl: item.posterUrl,
+        rating: item.rating,
+        overview: item.overview,
       })
     );
     actions.appendChild(btnPlay);
@@ -1908,38 +1916,42 @@ function formatTimelineTooltipAt(sec, dur) {
   return timeStr;
 }
 
-function closeIceCreamOverlay() {
+function closeIceCreamOverlay(immediate = true) {
   clearInterval(state.iceCream.timerId);
   state.iceCream.timerId = null;
   state.iceCream.active = false;
   const ov = document.getElementById("iceCreamOverlay");
-  if (ov) ov.hidden = true;
+  if (!ov) return Promise.resolve();
+  ov.classList.remove("is-visible");
+  if (immediate) {
+    ov.hidden = true;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      if (!state.iceCream.active) ov.hidden = true;
+      resolve();
+    }, 210);
+  });
 }
 
-async function triggerIceCreamBreak() {
+function triggerIceCreamBreak() {
   if (state.iceCream.active || state.iceCream.triggered) return;
+  // 1. Pause IMMEDIATELY so zero frames of the movie are skipped!
+  videoEl.pause();
+  updatePlayPauseUI();
+
   state.iceCream.triggered = true;
   state.iceCream.active = true;
   state.iceCream.savedVolume = videoEl.volume > 0.05 ? videoEl.volume : 1;
   computeAndRenderTimelineNotches();
-
-  const startVol = videoEl.volume;
-  if (!videoEl.muted && startVol > 0.04) {
-    for (let step = 5; step >= 1; step--) {
-      if (!state.iceCream.active) break;
-      videoEl.volume = (startVol * step) / 6;
-      await new Promise((r) => setTimeout(r, 95));
-    }
-  }
-  videoEl.pause();
-  videoEl.volume = startVol;
 
   state.iceCream.breakStartedAt = Date.now();
   const sceneEl = document.getElementById("iceCreamSceneLabel");
   const timerEl = document.getElementById("iceCreamTimerPill");
   const endsEl = document.getElementById("iceCreamEndsPill");
   if (sceneEl) {
-    sceneEl.textContent = `Paused on scene change · ${state.iceCream.sceneLabel} (${fmtTime(
+    sceneEl.textContent = `Paused right on scene cut · ${state.iceCream.sceneLabel} (${fmtTime(
       videoEl.currentTime || state.iceCream.targetSeconds
     )})`;
   }
@@ -1957,23 +1969,33 @@ async function triggerIceCreamBreak() {
   clearInterval(state.iceCream.timerId);
   state.iceCream.timerId = setInterval(updateBreakClock, 1000);
 
+  // 2. Quick, smooth 240ms visual fade-in
   const ov = document.getElementById("iceCreamOverlay");
-  if (ov) ov.hidden = false;
-  document.getElementById("btnResumeIceCream")?.focus();
+  if (ov) {
+    ov.classList.remove("is-visible");
+    ov.hidden = false;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (state.iceCream.active) ov.classList.add("is-visible");
+        document.getElementById("btnResumeIceCream")?.focus();
+      });
+    });
+  }
 }
 
 async function resumeFromIceCreamBreak() {
   const targetVol = state.iceCream.savedVolume || 1;
-  closeIceCreamOverlay();
+  // Quick 210ms fade-out BEFORE unpausing so no frames are missed on resume either!
+  await closeIceCreamOverlay(false);
   if (!videoEl.muted) {
-    videoEl.volume = Math.min(targetVol, targetVol * 0.2);
+    videoEl.volume = Math.min(targetVol, targetVol * 0.35);
   }
   await videoEl.play().catch(() => {});
   updatePlayPauseUI();
   if (!videoEl.muted) {
-    for (let step = 2; step <= 6; step++) {
+    for (let step = 3; step <= 6; step++) {
       videoEl.volume = Math.min(1, (targetVol * step) / 6);
-      await new Promise((r) => setTimeout(r, 90));
+      await new Promise((r) => setTimeout(r, 70));
     }
     updateVolumeUI();
   }
@@ -2525,7 +2547,7 @@ function playCinemaBumperChord() {
   } catch (_) {}
 }
 
-function runFeaturePresentationBumper(movieTitle) {
+function runFeaturePresentationBumper(featureMeta) {
   const overlay = document.getElementById("featureBumperOverlay");
   if (!overlay || state.config?.ui?.featureBumper === false) {
     return Promise.resolve();
@@ -2533,14 +2555,51 @@ function runFeaturePresentationBumper(movieTitle) {
 
   return new Promise((resolve) => {
     state.bumperActive = true;
-    document.getElementById("bumperMovieTitle").textContent = movieTitle || "";
+    const movieTitle = featureMeta?.title || "Feature Presentation";
+    const metaParts = [];
+    if (featureMeta?.year) metaParts.push(String(featureMeta.year));
+    if (featureMeta?.runtimeMinutes) metaParts.push(`${featureMeta.runtimeMinutes} MIN`);
+    if (typeof featureMeta?.rating === "number" && featureMeta.rating > 0) {
+      metaParts.push(`★ ${featureMeta.rating.toFixed(1)}`);
+    }
+    if (metaParts.length === 0) metaParts.push("FEATURE FILM");
+
     overlay.classList.remove("is-fading-out");
 
-    const inner = overlay.querySelector(".fs-bumper-inner");
-    if (inner) {
-      const clone = inner.cloneNode(true);
-      inner.replaceWith(clone);
+    // Re-trigger CSS keyframe animation cleanly while populating the Movie Poster Card!
+    const oldInner = overlay.querySelector(".fs-bumper-inner");
+    const inner = oldInner ? oldInner.cloneNode(true) : null;
+    if (inner && oldInner) {
+      oldInner.replaceWith(inner);
     }
+
+    const titleEl = document.getElementById("bumperMovieTitle");
+    const metaEl = document.getElementById("bumperMovieMeta");
+    const posterBox = document.getElementById("bumperPosterBox");
+    const cardEl = document.getElementById("bumperFeatureCard");
+
+    if (titleEl) titleEl.textContent = movieTitle;
+    if (metaEl) metaEl.textContent = metaParts.join(" · ");
+    if (posterBox) {
+      if (featureMeta?.posterUrl) {
+        posterBox.innerHTML = `<img src="${esc(featureMeta.posterUrl)}" alt="${esc(movieTitle)}" />`;
+        posterBox.hidden = false;
+      } else {
+        posterBox.innerHTML = `<div class="fs-poster-fallback">${esc(movieTitle)}</div>`;
+        posterBox.hidden = false;
+      }
+    }
+    if (cardEl) {
+      cardEl.style.setProperty("--bumper-glow", "#f5c156");
+      if (featureMeta?.posterUrl) {
+        getPosterColor(featureMeta.posterUrl).then((color) => {
+          if (color && state.bumperActive) {
+            cardEl.style.setProperty("--bumper-glow", color);
+          }
+        });
+      }
+    }
+
     overlay.hidden = false;
     playCinemaBumperChord();
 
@@ -2566,22 +2625,41 @@ function runFeaturePresentationBumper(movieTitle) {
     overlay.addEventListener("click", finish);
     fadeTimer = setTimeout(() => {
       overlay.classList.add("is-fading-out");
-    }, 3250);
-    doneTimer = setTimeout(finish, 3650);
+    }, 3350);
+    doneTimer = setTimeout(finish, 3800);
   });
 }
 
 async function transitionFromPreshowToFeature() {
   const targetId = state.preshow.featureItemId;
-  const targetTitle = state.preshow.featureTitle;
+  const featureMeta = state.preshow.featureMeta || {
+    title: state.preshow.featureTitle,
+  };
   stopCinemaPreShow(true);
   videoEl.pause();
   videoEl.removeAttribute("src");
   videoEl.load();
   if (!targetId) return;
 
+  // Ensure the right-hand Inspector card immediately displays the feature movie card too!
+  if (!state.selectedItem || state.selectedItem.isPreshowPreview) {
+    selectInspectorItem({
+      key: `jf:${targetId}`,
+      source: "jellyfin",
+      id: targetId,
+      jellyfinMediaId: targetId,
+      mediaType: "movie",
+      mediaStatus: 5,
+      title: featureMeta.title || "Feature Movie",
+      year: featureMeta.year,
+      rating: featureMeta.rating,
+      overview: featureMeta.overview || "",
+      posterUrl: featureMeta.posterUrl || null,
+    });
+  }
+
   if (state.config?.ui?.featureBumper !== false) {
-    await runFeaturePresentationBumper(targetTitle);
+    await runFeaturePresentationBumper(featureMeta);
   }
   await playJellyfinItem(targetId, { skipPreShow: true });
 }
@@ -2679,7 +2757,7 @@ function advancePreshowTrailer(markCurrentFailed = false) {
   loadCurrentPreshowTrailer();
 }
 
-async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
+async function startCinemaPreShow({ itemId, title, year, tmdbId, posterUrl, rating, overview, runtimeMinutes }) {
   if (state.nowPlaying && !state.nowPlaying.isTrailer) {
     reportProgress("stop");
     await destroyHlsAndSession();
@@ -2695,7 +2773,32 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
   state.singleTrailerActive = false;
   state.preshow.featureItemId = itemId;
   state.preshow.featureTitle = title || "Feature Movie";
+  state.preshow.featureMeta = {
+    title: title || "Feature Movie",
+    year: year || "",
+    posterUrl: posterUrl || state.selectedItem?.posterUrl || null,
+    rating: rating ?? state.selectedItem?.rating ?? null,
+    overview: overview || state.selectedItem?.overview || "",
+    runtimeMinutes: runtimeMinutes || null,
+  };
   state.preshow.savedFeatureItem = state.selectedItem ? { ...state.selectedItem } : null;
+
+  // Backfill feature movie poster/runtime in background if not yet present so the bumper card has full artwork
+  if (!state.preshow.featureMeta.posterUrl || !state.preshow.featureMeta.runtimeMinutes) {
+    invoke("jellyfin_item_detail", { itemId })
+      .then((det) => {
+        if (!state.preshow.active || state.preshow.token !== token) return;
+        state.preshow.featureMeta = {
+          title: det.item.title || title,
+          year: det.item.year || year || "",
+          posterUrl: det.item.posterUrl || state.preshow.featureMeta.posterUrl,
+          rating: det.item.rating ?? state.preshow.featureMeta.rating,
+          overview: det.item.overview || state.preshow.featureMeta.overview,
+          runtimeMinutes: det.runtimeMinutes || null,
+        };
+      })
+      .catch(() => {});
+  }
   state.preshow.queue = [];
   state.preshow.index = 0;
   state.preshow.playedCount = 0;
@@ -2751,8 +2854,12 @@ async function playJellyfinItem(itemId, metaHint = null) {
       let title = metaHint?.title;
       let year = metaHint?.year;
       let tmdbId = metaHint?.tmdbId;
+      let posterUrl = metaHint?.posterUrl;
+      let rating = metaHint?.rating;
+      let overview = metaHint?.overview;
+      let runtimeMinutes = metaHint?.runtimeMinutes;
 
-      if (!mediaType || !title) {
+      if (!mediaType || !title || !posterUrl) {
         const known =
           state.library.find((x) => x.id === itemId) ||
           state.continueWatching.find((x) => x.id === itemId);
@@ -2761,13 +2868,20 @@ async function playJellyfinItem(itemId, metaHint = null) {
           title = title || known.title;
           year = year || known.year;
           tmdbId = tmdbId || known.tmdbId;
-        } else {
+          posterUrl = posterUrl || known.posterUrl;
+          rating = rating ?? known.rating;
+          overview = overview || known.overview;
+        } else if (!mediaType || !title) {
           try {
             const det = await invoke("jellyfin_item_detail", { itemId });
             mediaType = det.item.mediaType;
             title = det.item.title;
             year = det.item.year;
             tmdbId = det.item.tmdbId;
+            posterUrl = det.item.posterUrl;
+            rating = det.item.rating;
+            overview = det.item.overview;
+            runtimeMinutes = det.runtimeMinutes;
           } catch (_) {}
         }
       }
@@ -2776,7 +2890,16 @@ async function playJellyfinItem(itemId, metaHint = null) {
         const choice = await promptCinemaPreShow(title || "Movie", year);
         if (choice === "cancel") return;
         if (choice === "trailers") {
-          await startCinemaPreShow({ itemId, title: title || "Movie", year, tmdbId });
+          await startCinemaPreShow({
+            itemId,
+            title: title || "Movie",
+            year,
+            tmdbId,
+            posterUrl,
+            rating,
+            overview,
+            runtimeMinutes,
+          });
           return;
         }
       }
