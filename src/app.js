@@ -7,8 +7,12 @@ import {
   syncSliderFill,
   syncAllSlidingPills,
   runButtonAction,
+  wireUpdateCheckButton,
   showToast,
 } from "./desktop-kit/app-helpers.js";
+import { checkForGithubUpdate, triggerAppUpdate } from "./desktop-kit/updater.js";
+
+const APP_VERSION = "0.2.0";
 
 // ============================================================================
 // Tauri IPC Bridge
@@ -4580,6 +4584,13 @@ async function boot() {
       state.config.ui.reportWatchProgress = on;
       invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
     }
+  });
+
+  wireUpdateCheckButton(document.getElementById("btnCheckUpdate"), {
+    currentVersion: APP_VERSION,
+    statusEl: document.getElementById("updateStatusDesc"),
+    checkFn: () => checkForGithubUpdate(APP_VERSION),
+    onUpdateFn: (res) => triggerAppUpdate(res, invoke),
   });
 
   document.addEventListener("visibilitychange", () => {

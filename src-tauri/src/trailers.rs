@@ -10,6 +10,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::Mutex;
 
 const YTDLP_WIN_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+const YTDLP_MAC_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos";
 const YTDLP_UNIX_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
 const FORMAT_SELECTOR: &str = "bestvideo[width<=1920][height>=720][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[width<=1920][vcodec^=avc1]+bestaudio/bestvideo[width<=1920]+bestaudio/best[width<=1920]/best";
 
@@ -378,6 +379,8 @@ async fn ensure_ytdlp_binary(app: &AppHandle, http: &Client) -> Result<PathBuf, 
 
     let dl_url = if cfg!(target_os = "windows") {
         YTDLP_WIN_URL
+    } else if cfg!(target_os = "macos") {
+        YTDLP_MAC_URL
     } else {
         YTDLP_UNIX_URL
     };

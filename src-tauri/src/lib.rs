@@ -4,6 +4,7 @@ mod jellyfin;
 mod player;
 mod seerr;
 mod trailers;
+mod updater;
 
 use config::{
     load_config, normalize_base_url, save_config_atomic, AppConfig, ServerConfig, UiPrefs,
@@ -116,6 +117,11 @@ async fn update_ui_prefs(
     let mut cfg = state.config.lock().await;
     cfg.ui.theme = prefs.theme;
     cfg.ui.active_tab = prefs.active_tab;
+    cfg.ui.default_audio_language = if prefs.default_audio_language.trim().is_empty() {
+        "eng".to_string()
+    } else {
+        prefs.default_audio_language.trim().to_string()
+    };
     cfg.ui.prefer_direct_play = prefs.prefer_direct_play;
     cfg.ui.report_watch_progress = prefs.report_watch_progress;
     cfg.ui.watch_trailers = prefs.watch_trailers;
@@ -754,6 +760,22 @@ async fn find_random_movie(
 }
 
 #[tauri::command]
+async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    portable_url: String,
+    setup_url: String,
+    fallback_url: String,
+) -> Result<&'static str, String> {
+    let snap = state.config.lock().await.clone();
+    let app_for_save = app.clone();
+    updater::install_app_update_inner(portable_url, setup_url, fallback_url, app, move || {
+        let _ = save_config_atomic(&app_for_save, &snap);
+    })
+    .await
+}
+
+#[tauri::command]
 async fn seerr_request_media(
     state: State<'_, AppState>,
     media_type: String,
@@ -915,6 +937,7 @@ pub fn run() {
             get_cinema_trailers,
             resolve_cinema_trailer,
             find_random_movie,
+            install_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FinSeerr");
