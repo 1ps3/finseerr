@@ -635,6 +635,20 @@
   z-index: 4;
 }
 
+.fs-pip-curtain {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  text-align: center;
+  background: radial-gradient(circle at 50% 42%, rgba(110, 86, 207, 0.14), rgba(6, 7, 11, 0.96));
+  z-index: 5;
+}
+
 /* Top In-Video Bar */
 .fs-video-top {
   position: absolute;
@@ -798,7 +812,9 @@
   z-index: 8;
 }
 
-/* Reveal overlays whenever controls are active or paused */
+/* Reveal overlays whenever controls are active or paused — AND always keep top bar active in idle Compact Mode so Pin/Expand/Close/Drag never disappear! */
+.ui-shell.mode-compact .fs-player-stage:not(.has-media) .fs-video-top,
+.ui-shell.mode-compact .fs-player-stage:hover .fs-video-top,
 .fs-player-stage.has-media.is-controls-visible .fs-video-top,
 .fs-player-stage.has-media.is-controls-visible .fs-center-controls,
 .fs-player-stage.has-media.is-controls-visible .fs-video-bottom,

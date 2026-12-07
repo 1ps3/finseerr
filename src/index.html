@@ -251,9 +251,18 @@
               <audio id="preloadAudioEl" preload="auto" muted hidden></audio>
 
               <!-- Empty State -->
-              <div class="fs-player-empty" id="playerEmpty">
-                <div class="ui-card-title">Ready to Watch</div>
-                <div class="ui-row-desc">Select any movie or episode from Library, Discover, or Requests.</div>
+              <div class="fs-player-empty" id="playerEmpty" data-tauri-drag-region>
+                <div class="ui-card-title" data-tauri-drag-region>Ready to Watch</div>
+                <div class="ui-row-desc" data-tauri-drag-region>Select any movie or episode from Library, Discover, or Requests.</div>
+                <button type="button" class="ui-btn is-accent fs-compact-only" id="btnEmptyExpandFull" style="margin-top: 6px;">Expand Full Window</button>
+              </div>
+
+              <!-- Native Picture-in-Picture Active Stage Curtain -->
+              <div class="fs-pip-curtain" id="pipCurtain" hidden>
+                <span class="ui-pill">PICTURE-IN-PICTURE ACTIVE</span>
+                <div class="ui-card-title">Playing in Floating PiP Window</div>
+                <div class="ui-row-desc">You can browse Library, Discover, or Find a Movie while watching.</div>
+                <button type="button" class="ui-btn is-accent" id="btnExitPipHere" style="margin-top: 4px;">Return Video Here</button>
               </div>
 
               <!-- Cinema Pre-Show Loading Curtain (shown only briefly while first 1080p stream resolves) -->
@@ -473,8 +482,18 @@
                     <!-- Compact MPV Button (in Compact Mode) -->
                     <button type="button" class="fs-icon-btn fs-compact-only" id="btnCompactMpv" title="Open in MPV" aria-label="Open in MPV">MPV</button>
 
+                    <!-- Native Picture-in-Picture Toggle (Full & Compact) -->
+                    <button type="button" class="fs-icon-btn" id="btnPlayerPip" title="Picture-in-Picture — Browse while watching (P)" aria-label="Toggle Picture-in-Picture">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2" y="4" width="20" height="15" rx="2.5" />
+                        <rect x="11.5" y="10.5" width="8" height="6" rx="1.2" fill="currentColor" stroke="none" />
+                        <path d="M6 8h4v4" />
+                        <line x1="5.5" y1="12.5" x2="10" y2="8" />
+                      </svg>
+                    </button>
+
                     <!-- Mini Player Toggle (Full Mode) -->
-                    <button type="button" class="fs-icon-btn fs-full-only" id="btnPlayerMini" title="Mini Player" aria-label="Switch to Mini Player">
+                    <button type="button" class="fs-icon-btn fs-full-only" id="btnPlayerMini" title="Compact Window Mode" aria-label="Switch to Compact Window Mode">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="2" y="4" width="20" height="16" rx="2.5" />
                         <rect x="12" y="12" width="8" height="6" rx="1" fill="currentColor" />

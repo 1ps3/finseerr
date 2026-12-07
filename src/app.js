@@ -127,6 +127,7 @@ const state = {
   lastRememberedSubtitleIndex: null,
   lastProgressSentAt: 0,
   isScrubbing: false,
+  isPipActive: false,
   controlsHideTimer: null,
   lastVolumeBeforeMute: 1,
 
@@ -682,12 +683,17 @@ async function setWindowMode(nextMode) {
   const shell = document.getElementById("appShell");
   try {
     closePlayerPopovers();
+    if (nextMode === "compact" && state.isPipActive) {
+      await exitNativePip();
+    }
     const applied = await invoke("set_window_mode", { mode: nextMode });
     state.windowMode = applied;
     document.documentElement.classList.toggle("is-compact-mode", applied === "compact");
     shell.classList.toggle("mode-full", applied === "full");
     shell.classList.toggle("mode-compact", applied === "compact");
-    if (applied === "full") {
+    if (applied === "compact") {
+      revealPlayerControls();
+    } else if (applied === "full") {
       const activePane = document.querySelector(`[data-pane="${state.activeView}"]`);
       if (activePane) requestAnimationFrame(() => syncAllSlidingPills(true, activePane));
     }
@@ -2383,6 +2389,112 @@ const gearPopover = document.getElementById("gearPopover");
 const captionLayer = document.getElementById("captionLayer");
 const captionText = document.getElementById("captionText");
 
+// Dedicated native TextTrack used ONLY while in OS Picture-in-Picture so subtitles render inside floating PiP windows!
+let nativePipTrack = null;
+
+function ensureNativePipSubtitleTrack() {
+  if (nativePipTrack) return nativePipTrack;
+  try {
+    nativePipTrack = videoEl.addTextTrack("subtitles", "FinSeerr Subtitles", "en");
+    nativePipTrack.mode = "hidden";
+  } catch (_) {
+    nativePipTrack = null;
+  }
+  return nativePipTrack;
+}
+
+function syncNativePipSubtitles() {
+  const tr = ensureNativePipSubtitleTrack();
+  if (!tr) return;
+  while (tr.cues && tr.cues.length > 0) {
+    try {
+      tr.removeCue(tr.cues[0]);
+    } catch (_) {
+      break;
+    }
+  }
+  if (state.selectedSubtitleIndex >= 0 && state.vttCues.length > 0) {
+    const CueCtor = window.VTTCue || window.TextTrackCue;
+    if (CueCtor) {
+      for (const c of state.vttCues) {
+        try {
+          tr.addCue(new CueCtor(c.start, c.end, c.text));
+        } catch (_) {}
+      }
+    }
+    tr.mode = state.isPipActive ? "showing" : "hidden";
+  } else {
+    tr.mode = "disabled";
+  }
+}
+
+function syncPipUI(active) {
+  state.isPipActive = Boolean(active);
+  document.getElementById("btnPlayerPip")?.classList.toggle("is-active", state.isPipActive);
+  const curtain = document.getElementById("pipCurtain");
+  if (curtain) {
+    curtain.hidden = !state.isPipActive;
+  }
+  const tr = nativePipTrack;
+  if (tr) {
+    tr.mode = state.isPipActive && state.selectedSubtitleIndex >= 0 && state.vttCues.length > 0 ? "showing" : "hidden";
+  }
+  if (state.isPipActive) {
+    captionLayer.hidden = true;
+  } else {
+    updateCaptionsAtTime(videoEl.currentTime || 0);
+  }
+}
+
+async function exitNativePip() {
+  try {
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture();
+    } else if (
+      typeof videoEl.webkitSetPresentationMode === "function" &&
+      videoEl.webkitPresentationMode === "picture-in-picture"
+    ) {
+      videoEl.webkitSetPresentationMode("inline");
+    }
+  } catch (_) {}
+  syncPipUI(false);
+}
+
+async function toggleNativePip() {
+  if (!state.nowPlaying || videoEl.readyState < 1) {
+    showToast("Start a movie or episode first to pop out Picture-in-Picture", "warn");
+    return;
+  }
+  try {
+    // If currently in Compact Window Mode, expand back to Full Window so user can browse while PiP floats!
+    if (state.windowMode === "compact" && !state.isPipActive) {
+      await setWindowMode("full");
+    }
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture();
+      return;
+    }
+    if (
+      typeof videoEl.webkitSupportsPresentationMode === "function" &&
+      videoEl.webkitSupportsPresentationMode("picture-in-picture")
+    ) {
+      syncNativePipSubtitles();
+      const next =
+        videoEl.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture";
+      videoEl.webkitSetPresentationMode(next);
+      return;
+    }
+    if (document.pictureInPictureEnabled && typeof videoEl.requestPictureInPicture === "function") {
+      syncNativePipSubtitles();
+      await videoEl.requestPictureInPicture();
+      return;
+    }
+    showToast("Picture-in-Picture is not supported by this system WebView", "warn");
+  } catch (err) {
+    showToast(`Picture-in-Picture unavailable: ${err?.message || err}`, "warn");
+  }
+}
+
 function getEffectiveDuration() {
   const vd = videoEl.duration;
   const metaDur = state.nowPlaying?.runtimeSeconds || 0;
@@ -2438,7 +2550,7 @@ function updateVolumeUI() {
 }
 
 function updateCaptionsAtTime(curSec) {
-  if (state.selectedSubtitleIndex < 0 || state.vttCues.length === 0) {
+  if (state.isPipActive || state.selectedSubtitleIndex < 0 || state.vttCues.length === 0) {
     captionLayer.hidden = true;
     return;
   }
@@ -2611,6 +2723,12 @@ function triggerIceCreamBreak() {
   // 1. Pause IMMEDIATELY so zero frames of the movie are skipped!
   videoEl.pause();
   updatePlayPauseUI();
+  if (state.isPipActive) {
+    exitNativePip();
+    if (state.windowMode === "full") {
+      selectView("player", { preserveHistory: true });
+    }
+  }
 
   state.iceCream.triggered = true;
   state.iceCream.active = true;
@@ -2748,6 +2866,7 @@ async function applySubtitleTrack(subIdx) {
 
   if (subIdx < 0) {
     state.vttCues = [];
+    syncNativePipSubtitles();
     captionLayer.hidden = true;
     if (state.burnedSubtitleIndex !== null) {
       state.burnedSubtitleIndex = null;
@@ -2772,6 +2891,7 @@ async function applySubtitleTrack(subIdx) {
         subtitleIndex: subIdx,
       });
       state.vttCues = parseWebVtt(vtt);
+      syncNativePipSubtitles();
       updateCaptionsAtTime(videoEl.currentTime || 0);
       showToast(`Subtitles: ${track.label}`, "ok");
     } catch (err) {
@@ -2779,6 +2899,7 @@ async function applySubtitleTrack(subIdx) {
     }
   } else {
     state.vttCues = [];
+    syncNativePipSubtitles();
     captionLayer.hidden = true;
     state.burnedSubtitleIndex = subIdx;
     showToast(`Burning in ${track.label} subtitles…`, "ok");
@@ -3901,6 +4022,15 @@ async function boot() {
   document.getElementById("btnCompact").addEventListener("click", () => setWindowMode("compact"));
   document.getElementById("btnPlayerMini").addEventListener("click", () => setWindowMode("compact"));
   document.getElementById("btnExpandFull").addEventListener("click", () => setWindowMode("full"));
+  document.getElementById("btnEmptyExpandFull")?.addEventListener("click", () => setWindowMode("full"));
+  document.getElementById("btnPlayerPip")?.addEventListener("click", toggleNativePip);
+  document.getElementById("btnExitPipHere")?.addEventListener("click", exitNativePip);
+
+  videoEl.addEventListener("enterpictureinpicture", () => syncPipUI(true));
+  videoEl.addEventListener("leavepictureinpicture", () => syncPipUI(false));
+  videoEl.addEventListener("webkitpresentationmodechanged", () => {
+    syncPipUI(videoEl.webkitPresentationMode === "picture-in-picture");
+  });
 
   document.getElementById("btnMin").addEventListener("click", () => invoke("minimize_window").catch(() => {}));
   document.getElementById("btnMax").addEventListener("click", () => invoke("toggle_maximize_window").catch(() => {}));
@@ -4319,8 +4449,20 @@ async function boot() {
       return;
     }
 
+    if (state.windowMode === "compact" && e.key === "Escape" && ccPopover.hidden && gearPopover.hidden) {
+      e.preventDefault();
+      setWindowMode("full");
+      return;
+    }
+
     const playerVisible = state.windowMode === "compact" || state.activeView === "player";
-    if (!playerVisible || !state.nowPlaying) return;
+    if ((!playerVisible && !state.isPipActive) || !state.nowPlaying) return;
+
+    if (e.key === "p" || e.key === "P") {
+      e.preventDefault();
+      toggleNativePip();
+      return;
+    }
 
     if (e.code === "Space" || e.key === "k" || e.key === "K") {
       e.preventDefault();
