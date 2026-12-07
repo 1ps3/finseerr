@@ -1078,6 +1078,399 @@ pub async fn get_era_trailers(
     Ok(trailers)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RandomMovieMatch {
+    pub tmdb_id: Option<u64>,
+    pub jellyfin_media_id: Option<String>,
+    pub title: String,
+    pub year: Option<String>,
+    pub tagline: Option<String>,
+    pub overview: String,
+    pub rating: Option<f64>,
+    pub runtime_minutes: Option<u32>,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    pub media_status: u8,
+    pub genres: Vec<String>,
+    pub matched_tags: Vec<String>,
+    pub total_selected_tags: usize,
+    pub required_matches: usize,
+    pub candidate_pool_count: usize,
+    pub trailer_key: Option<String>,
+    pub trailer_url: Option<String>,
+}
+
+fn tmdb_genre_id_for_tag(tag: &str) -> Option<u64> {
+    match tag {
+        "Action" => Some(28),
+        "Adventure" => Some(12),
+        "Animation" => Some(16),
+        "Comedy" => Some(35),
+        "Crime" => Some(80),
+        "Documentary" => Some(99),
+        "Drama" => Some(18),
+        "Family" => Some(10751),
+        "Fantasy" => Some(14),
+        "History" => Some(36),
+        "Horror" => Some(27),
+        "Music" => Some(10402),
+        "Mystery" => Some(9648),
+        "Romance" => Some(10749),
+        "Sci-Fi" => Some(878),
+        "Thriller" => Some(53),
+        "War" => Some(10752),
+        "Western" => Some(37),
+        _ => None,
+    }
+}
+
+fn tmdb_genre_name_from_id(id: u64) -> Option<&'static str> {
+    match id {
+        28 => Some("Action"),
+        12 => Some("Adventure"),
+        16 => Some("Animation"),
+        35 => Some("Comedy"),
+        80 => Some("Crime"),
+        99 => Some("Documentary"),
+        18 => Some("Drama"),
+        10751 => Some("Family"),
+        14 => Some("Fantasy"),
+        36 => Some("History"),
+        27 => Some("Horror"),
+        10402 => Some("Music"),
+        9648 => Some("Mystery"),
+        10749 => Some("Romance"),
+        878 => Some("Sci-Fi"),
+        53 => Some("Thriller"),
+        10752 => Some("War"),
+        37 => Some("Western"),
+        _ => None,
+    }
+}
+
+fn evaluate_movie_tags(
+    selected_tags: &[String],
+    genre_names: &[String],
+    year_num: Option<u32>,
+    rating: Option<f64>,
+) -> Vec<String> {
+    let mut matched = Vec::new();
+    for tag in selected_tags {
+        let hit = match tag.as_str() {
+            "80s Retro" => matches!(year_num, Some(1980..=1989)),
+            "90s Classic" => matches!(year_num, Some(1990..=1999)),
+            "2000s" => matches!(year_num, Some(2000..=2009)),
+            "2010s" => matches!(year_num, Some(2010..=2019)),
+            "Modern (2020+)" => matches!(year_num, Some(y) if y >= 2020),
+            "Acclaimed (7.5+)" => rating.map(|r| r >= 7.45).unwrap_or(false),
+            other => genre_names.iter().any(|g| {
+                g.eq_ignore_ascii_case(other)
+                    || (other == "Sci-Fi" && g.eq_ignore_ascii_case("Science Fiction"))
+            }),
+        };
+        if hit {
+            matched.push(tag.clone());
+        }
+    }
+    matched
+}
+
+/// Steam-style Tag Matcher: samples diverse randomized pages across Seerr/TMDB (and Jellyfin library),
+/// filters to movies matching AT LEAST HALF (`ceil(N / 2)`) of `selected_tags`, and picks one at random!
+pub async fn find_random_movie_by_tags(
+    client: &Client,
+    cfg: &ServerConfig,
+    selected_tags: &[String],
+    scope: &str, // "all" | "download" | "library"
+    exclude_keys: &[String],
+    library_candidates: Vec<crate::jellyfin::LibraryFinderCandidate>,
+    tmdb_map: &std::collections::HashMap<String, String>,
+) -> Result<RandomMovieMatch, String> {
+    let total_tags = selected_tags.len();
+    let required_matches = if total_tags == 0 {
+        0
+    } else {
+        (total_tags + 1) / 2 // ceil(N / 2) -> at least half!
+    };
+
+    let excluded: std::collections::HashSet<&str> =
+        exclude_keys.iter().map(|s| s.as_str()).collect();
+
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x517C_C1B7_2722_0A95);
+    let mut next_rand = || -> u64 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    struct ScoredCandidate {
+        tmdb_id: Option<u64>,
+        jf_id: Option<String>,
+        title: String,
+        year: Option<String>,
+        overview: String,
+        rating: Option<f64>,
+        poster_url: Option<String>,
+        backdrop_url: Option<String>,
+        media_status: u8,
+        genres: Vec<String>,
+        matched_tags: Vec<String>,
+    }
+
+    let mut candidates: Vec<ScoredCandidate> = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+
+    // 1. Score Jellyfin Library movies first (always available for "library" & "all" scopes!)
+    if scope != "download" {
+        for lc in library_candidates {
+            let key = if let Some(tid) = lc.tmdb_id {
+                format!("tmdb:{tid}")
+            } else {
+                format!("jf:{}", lc.id)
+            };
+            if excluded.contains(key.as_str()) || !seen_keys.insert(key) {
+                continue;
+            }
+            let matched = evaluate_movie_tags(selected_tags, &lc.genres, lc.year, lc.rating);
+            if matched.len() >= required_matches {
+                candidates.push(ScoredCandidate {
+                    tmdb_id: lc.tmdb_id,
+                    jf_id: Some(lc.id),
+                    title: lc.title,
+                    year: lc.year.map(|y| y.to_string()),
+                    overview: lc.overview,
+                    rating: lc.rating,
+                    poster_url: lc.poster_url,
+                    backdrop_url: lc.backdrop_url,
+                    media_status: 5,
+                    genres: lc.genres,
+                    matched_tags: matched,
+                });
+            }
+        }
+    }
+
+    // 2. Sample randomized Seerr / TMDB discover pages (for "all" & "download" scopes)
+    let base = normalize_base_url(&cfg.seerr_url);
+    if scope != "library" && !base.is_empty() && has_seerr_auth(cfg) {
+        let selected_genre_ids: Vec<u64> = selected_tags
+            .iter()
+            .filter_map(|t| tmdb_genre_id_for_tag(t))
+            .collect();
+
+        // Build 6 randomized Seerr discover queries (mixing genre-seeded pages + general pages 1..=12)
+        let discover_url = format!("{base}/api/v1/discover/movies");
+        let mut req_futures = Vec::new();
+        for slot in 0..6usize {
+            let rand_page = ((next_rand() % 10) + 1).to_string();
+            let mut req = apply_auth(client.get(&discover_url), cfg);
+            if !selected_genre_ids.is_empty() && slot < 4 {
+                // Seed query with one of the chosen genres so plenty of multi-tag matches come back!
+                let gid = selected_genre_ids[slot % selected_genre_ids.len()];
+                let p = if slot < selected_genre_ids.len() {
+                    ((next_rand() % 5) + 1).to_string()
+                } else {
+                    rand_page
+                };
+                req = req.query(&[("page", p.as_str()), ("genre", &gid.to_string())]);
+            } else {
+                req = req.query(&[("page", rand_page.as_str())]);
+            }
+            req_futures.push(req.send());
+        }
+
+        for fut in req_futures {
+            if let Ok(resp) = fut.await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if let Some(arr) = val.get("results").and_then(|a| a.as_array()) {
+                            for v in arr {
+                                let Some(tmdb_id) = v.get("id").and_then(|x| x.as_u64()) else {
+                                    continue;
+                                };
+                                let key = format!("tmdb:{tmdb_id}");
+                                if excluded.contains(key.as_str()) || !seen_keys.insert(key) {
+                                    continue;
+                                }
+
+                                let media_info = v.get("mediaInfo");
+                                let media_status = media_info
+                                    .and_then(|m| m.get("status"))
+                                    .and_then(|x| x.as_u64())
+                                    .unwrap_or(1) as u8;
+                                let jf_id = media_info
+                                    .and_then(|m| {
+                                        m.get("jellyfinMediaId")
+                                            .or_else(|| m.get("jellyfinMediaId4k"))
+                                    })
+                                    .and_then(|x| x.as_str())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| s.to_string())
+                                    .or_else(|| tmdb_map.get(&format!("movie:{tmdb_id}")).cloned());
+
+                                let is_in_library = jf_id.is_some() || media_status == 5;
+                                if scope == "download" && is_in_library {
+                                    continue;
+                                }
+
+                                let mut genres = Vec::new();
+                                if let Some(gids) = v.get("genreIds").and_then(|a| a.as_array()) {
+                                    for gid_v in gids {
+                                        if let Some(gid) = gid_v.as_u64() {
+                                            if let Some(gname) = tmdb_genre_name_from_id(gid) {
+                                                genres.push(gname.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+
+                                let ds = v
+                                    .get("releaseDate")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("");
+                                let year_num = ds.get(..4).and_then(|y| y.parse::<u32>().ok());
+                                let year_str = year_num.map(|y| y.to_string());
+                                let rating = v.get("voteAverage").and_then(|x| x.as_f64());
+
+                                let matched =
+                                    evaluate_movie_tags(selected_tags, &genres, year_num, rating);
+                                if matched.len() < required_matches {
+                                    continue;
+                                }
+
+                                let title = v
+                                    .get("title")
+                                    .or_else(|| v.get("name"))
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("Untitled")
+                                    .to_string();
+                                let overview = v
+                                    .get("overview")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let poster_url = v
+                                    .get("posterPath")
+                                    .and_then(|x| x.as_str())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|p| format!("{TMDB_POSTER}{p}"));
+                                let backdrop_url = v
+                                    .get("backdropPath")
+                                    .and_then(|x| x.as_str())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|p| format!("{TMDB_BACKDROP}{p}"));
+
+                                candidates.push(ScoredCandidate {
+                                    tmdb_id: Some(tmdb_id),
+                                    jf_id,
+                                    title,
+                                    year: year_str,
+                                    overview,
+                                    rating,
+                                    poster_url,
+                                    backdrop_url,
+                                    media_status: if is_in_library { 5 } else { media_status },
+                                    genres,
+                                    matched_tags: matched,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        return Err(if !exclude_keys.is_empty() {
+            "No more unseen movies matched at least half of those tags — click Reset History or adjust your tags!".to_string()
+        } else {
+            "No movies matched at least half of those tags — try adding another genre or broadening the scope.".to_string()
+        });
+    }
+
+    let pool_count = candidates.len();
+
+    // Weighted random pick: movies matching MORE of your tags get extra lottery tickets,
+    // while every >=50% match still has a genuine chance to appear!
+    let weights: Vec<u64> = candidates
+        .iter()
+        .map(|c| {
+            let bonus = (c.matched_tags.len().saturating_sub(required_matches) as u64) + 1;
+            bonus * bonus
+        })
+        .collect();
+    let total_weight: u64 = weights.iter().sum::<u64>().max(1);
+    let mut ticket = next_rand() % total_weight;
+    let mut chosen_idx = 0usize;
+    for (i, w) in weights.iter().enumerate() {
+        if ticket < *w {
+            chosen_idx = i;
+            break;
+        }
+        ticket -= *w;
+    }
+
+    let chosen = candidates.swap_remove(chosen_idx);
+
+    // Enrich the chosen winner with full tagline, runtime, and YouTube trailer key if Seerr is online!
+    let mut tagline = None;
+    let mut runtime_minutes = None;
+    let mut trailer_key = None;
+    let mut trailer_url = None;
+    let mut genres = chosen.genres;
+    let mut media_status = chosen.media_status;
+    let mut jf_id = chosen.jf_id;
+
+    if let Some(tid) = chosen.tmdb_id {
+        if !base.is_empty() && has_seerr_auth(cfg) {
+            if let Ok(det) = get_media_detail(client, cfg, "movie", tid).await {
+                tagline = det.tagline;
+                runtime_minutes = det.runtime_minutes;
+                if !det.genres.is_empty() {
+                    genres = det.genres;
+                }
+                if det.media_status > media_status {
+                    media_status = det.media_status;
+                }
+                if jf_id.is_none() {
+                    jf_id = det.jellyfin_media_id;
+                }
+                if let Some(tr) = det.trailers.first() {
+                    trailer_key = Some(tr.key.clone());
+                    trailer_url = Some(tr.url.clone());
+                }
+            }
+        }
+    }
+
+    Ok(RandomMovieMatch {
+        tmdb_id: chosen.tmdb_id,
+        jellyfin_media_id: jf_id,
+        title: chosen.title,
+        year: chosen.year,
+        tagline,
+        overview: chosen.overview,
+        rating: chosen.rating,
+        runtime_minutes,
+        poster_url: chosen.poster_url,
+        backdrop_url: chosen.backdrop_url,
+        media_status,
+        genres,
+        matched_tags: chosen.matched_tags,
+        total_selected_tags: total_tags,
+        required_matches,
+        candidate_pool_count: pool_count,
+        trailer_key,
+        trailer_url,
+    })
+}
+
 pub async fn create_request(
     client: &Client,
     cfg: &ServerConfig,

@@ -1373,6 +1373,84 @@ pub async fn get_library_era_trailers(
     Ok(out)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFinderCandidate {
+    pub id: String,
+    pub tmdb_id: Option<u64>,
+    pub title: String,
+    pub year: Option<u32>,
+    pub rating: Option<f64>,
+    pub overview: String,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    pub genres: Vec<String>,
+}
+
+pub async fn get_library_finder_candidates(
+    client: &Client,
+    cfg: &ServerConfig,
+) -> (Vec<LibraryFinderCandidate>, std::collections::HashMap<String, String>) {
+    let base = normalize_base_url(&cfg.jellyfin_url);
+    let token = cfg.jellyfin_token.trim();
+    let user_id = cfg.jellyfin_user_id.trim();
+    let mut out = Vec::new();
+    let mut tmdb_map = std::collections::HashMap::new();
+    if base.is_empty() || token.is_empty() || user_id.is_empty() {
+        return (out, tmdb_map);
+    }
+
+    let resp = client
+        .get(format!("{base}/Users/{user_id}/Items"))
+        .header("Authorization", auth_header(Some(token)))
+        .query(&[
+            ("Recursive", "true"),
+            ("IncludeItemTypes", "Movie"),
+            ("Fields", "Genres,Overview,ProviderIds"),
+            ("SortBy", "Random"),
+            ("Limit", "160"),
+        ])
+        .send()
+        .await;
+
+    if let Ok(r) = resp {
+        if r.status().is_success() {
+            if let Ok(val) = r.json::<Value>().await {
+                if let Some(arr) = val.get("Items").and_then(|a| a.as_array()) {
+                    for v in arr {
+                        if let Some(parsed) = parse_item(&base, token, v) {
+                            if let Some(tid) = parsed.tmdb_id {
+                                tmdb_map.insert(format!("movie:{tid}"), parsed.id.clone());
+                            }
+                            let genres = v
+                                .get("Genres")
+                                .and_then(|g| g.as_array())
+                                .map(|ga| {
+                                    ga.iter()
+                                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                        .collect::<Vec<_>>()
+                                })
+                                .unwrap_or_default();
+                            out.push(LibraryFinderCandidate {
+                                id: parsed.id,
+                                tmdb_id: parsed.tmdb_id,
+                                title: parsed.title,
+                                year: parsed.year,
+                                rating: parsed.rating,
+                                overview: parsed.overview,
+                                poster_url: parsed.poster_url,
+                                backdrop_url: parsed.backdrop_url,
+                                genres,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (out, tmdb_map)
+}
+
 pub async fn report_progress(
     client: &Client,
     cfg: &ServerConfig,

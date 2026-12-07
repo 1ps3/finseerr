@@ -39,6 +39,36 @@ const QUALITY_TIERS = [
 
 const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 
+const FINDER_GENRE_TAGS = [
+  "Action",
+  "Adventure",
+  "Animation",
+  "Comedy",
+  "Crime",
+  "Documentary",
+  "Drama",
+  "Family",
+  "Fantasy",
+  "History",
+  "Horror",
+  "Music",
+  "Mystery",
+  "Romance",
+  "Sci-Fi",
+  "Thriller",
+  "War",
+  "Western",
+];
+
+const FINDER_VIBE_TAGS = [
+  "80s Retro",
+  "90s Classic",
+  "2000s",
+  "2010s",
+  "Modern (2020+)",
+  "Acclaimed (7.5+)",
+];
+
 const state = {
   config: null,
   activeView: "home",
@@ -126,6 +156,14 @@ const state = {
     breakStartedAt: 0,
     timerId: null,
     savedVolume: 1,
+  },
+
+  // Steam-style "Find a Movie" tag matcher state
+  finder: {
+    selectedTags: new Set(),
+    scope: "all",
+    seenKeys: [],
+    currentMatch: null,
   },
 };
 
@@ -567,6 +605,7 @@ function wireMovieCardInteractions(card, item, parentReactiveCard) {
 function getScrollElForView(view) {
   if (view === "home") return document.getElementById("libraryScroll");
   if (view === "discover") return document.getElementById("discoverScroll");
+  if (view === "finder") return document.getElementById("finderScroll");
   if (view === "requests") return document.getElementById("requestsScroll");
   if (view === "detail") return document.getElementById("detailScroll");
   return null;
@@ -578,7 +617,7 @@ function selectView(view, { preserveHistory = false } = {}) {
 
   if (!preserveHistory && view !== "detail") {
     state.detailHistory = [];
-    if (view === "home" || view === "discover" || view === "requests") {
+    if (view === "home" || view === "discover" || view === "finder" || view === "requests") {
       state.lastListView = view;
     }
   }
@@ -1079,6 +1118,33 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     ctaContainer.appendChild(btnTrailer);
   }
 
+  // Watchlist toggle button on Detail page too!
+  const wlKey = discoveredTmdb ? `tmdb:movie:${discoveredTmdb}` : `jf:${finalJfId || item.id}`;
+  const btnWl = document.createElement("button");
+  btnWl.type = "button";
+  const syncWlBtn = () => {
+    const saved = isInWatchlist(wlKey);
+    btnWl.className = `ui-btn${saved ? " active" : ""}`;
+    btnWl.textContent = saved ? "✓ In Watchlist" : "+ Watchlist";
+  };
+  syncWlBtn();
+  btnWl.addEventListener("click", () => {
+    toggleWatchlistEntry({
+      key: wlKey,
+      tmdbId: discoveredTmdb || null,
+      jellyfinMediaId: finalJfId || null,
+      mediaType,
+      title,
+      year: year || null,
+      rating: rating ?? null,
+      overview,
+      posterUrl,
+      mediaStatus,
+    });
+    syncWlBtn();
+  });
+  ctaContainer.appendChild(btnWl);
+
   // Render TV Seasons & Episodes picker if available in Jellyfin
   if (episodes.length > 0) {
     const epSec = body.querySelector('[data-role="episodes-section"]');
@@ -1167,6 +1233,424 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     const recsGrid = body.querySelector('[data-role="recs-grid"]');
     appendPosterCards(recsGrid, recommendations, "seerr", detailCard);
   }
+}
+
+// ============================================================================
+// Steam-Style "Find a Movie" Tag Matcher (>=50% Rule) & Saved Watchlist
+// ============================================================================
+function getWatchlist() {
+  if (!state.config) return [];
+  if (!Array.isArray(state.config.ui.watchlist)) {
+    state.config.ui.watchlist = [];
+  }
+  return state.config.ui.watchlist;
+}
+
+function isInWatchlist(key) {
+  return getWatchlist().some((x) => x.key === key);
+}
+
+function toggleWatchlistEntry(entry) {
+  if (!state.config) return false;
+  const list = getWatchlist();
+  const idx = list.findIndex((x) => x.key === entry.key);
+  let added = false;
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    showToast(`Removed "${entry.title}" from Watchlist`, "ok");
+  } else {
+    list.unshift({
+      key: entry.key,
+      tmdbId: entry.tmdbId || null,
+      jellyfinMediaId: entry.jellyfinMediaId || null,
+      mediaType: entry.mediaType || "movie",
+      title: entry.title || "Untitled",
+      year: entry.year ? String(entry.year) : null,
+      rating: typeof entry.rating === "number" ? entry.rating : null,
+      overview: entry.overview || "",
+      posterUrl: entry.posterUrl || null,
+      mediaStatus: entry.mediaStatus || 1,
+    });
+    added = true;
+    showToast(`Added "${entry.title}" to Watchlist`, "ok");
+  }
+  invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+  renderFinderWatchlist();
+  return added;
+}
+
+function renderFinderWatchlist() {
+  const sec = document.getElementById("finderWatchlistSection");
+  const grid = document.getElementById("finderWatchlistGrid");
+  const countEl = document.getElementById("finderWatchlistCount");
+  if (!sec || !grid || !countEl) return;
+
+  const list = getWatchlist();
+  countEl.textContent = `${list.length} SAVED`;
+  if (list.length === 0) {
+    sec.hidden = true;
+    grid.innerHTML = "";
+    return;
+  }
+
+  sec.hidden = false;
+  grid.innerHTML = "";
+  const finderCard = document.getElementById("finderCard");
+  const frag = document.createDocumentFragment();
+
+  for (const entry of list) {
+    const source = entry.tmdbId ? "seerr" : "jellyfin";
+    const card = createPosterCardElement(
+      {
+        ...entry,
+        id: entry.jellyfinMediaId || undefined,
+      },
+      source,
+      finderCard
+    );
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "fs-watchlist-remove";
+    rmBtn.title = "Remove from Watchlist";
+    rmBtn.setAttribute("aria-label", "Remove from Watchlist");
+    rmBtn.innerHTML = `
+      <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M4 4l8 8M12 4l-8 8" />
+      </svg>
+    `;
+    rmBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleWatchlistEntry(entry);
+    });
+    card.querySelector(".fs-poster-box")?.appendChild(rmBtn);
+    frag.appendChild(card);
+  }
+  grid.appendChild(frag);
+}
+
+function updateFinderHeaderTelemetry() {
+  const count = state.finder.selectedTags.size;
+  const minReq = count === 0 ? 0 : Math.ceil(count / 2);
+  const tagEl = document.getElementById("finderThresholdTag");
+  const histEl = document.getElementById("finderHistoryTag");
+
+  if (tagEl) {
+    if (count === 0) {
+      tagEl.textContent = "0 TAGS SELECTED · PURE SURPRISE ROLL";
+    } else {
+      tagEl.textContent = `${count} TAG${count === 1 ? "" : "S"} · MATCHES AT LEAST ${minReq} OF ${count} (≥50%)`;
+    }
+  }
+  if (histEl) {
+    histEl.textContent = `${state.finder.seenKeys.length} ROLLED`;
+  }
+}
+
+function initFinderTagsUI() {
+  const grid = document.getElementById("finderTagsGrid");
+  if (!grid) return;
+  grid.innerHTML = "";
+  const frag = document.createDocumentFragment();
+
+  const makeChip = (tag, isVibe) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `fs-tag-chip${isVibe ? " is-vibe" : ""}`;
+    btn.dataset.tag = tag;
+    btn.innerHTML = `<span class="fs-tag-chip-pip"></span><span>${esc(tag)}</span>`;
+    btn.addEventListener("click", () => {
+      // Toggle in place (zero DOM teardown!) and reset seen roll history for the new tag combo
+      if (state.finder.selectedTags.has(tag)) {
+        state.finder.selectedTags.delete(tag);
+        btn.classList.remove("active");
+      } else {
+        state.finder.selectedTags.add(tag);
+        btn.classList.add("active");
+      }
+      state.finder.seenKeys = [];
+      updateFinderHeaderTelemetry();
+    });
+    return btn;
+  };
+
+  for (const g of FINDER_GENRE_TAGS) {
+    frag.appendChild(makeChip(g, false));
+  }
+  for (const v of FINDER_VIBE_TAGS) {
+    frag.appendChild(makeChip(v, true));
+  }
+  grid.appendChild(frag);
+  updateFinderHeaderTelemetry();
+}
+
+function renderFinderResultCard(match) {
+  const host = document.getElementById("finderResultHost");
+  const finderCard = document.getElementById("finderCard");
+  if (!host) return;
+
+  const jfId =
+    match.jellyfinMediaId ||
+    (match.tmdbId ? state.tmdbMap[`movie:${match.tmdbId}`] : null);
+  const badge = statusLabel(match.mediaStatus, jfId);
+  const entryKey = match.tmdbId ? `tmdb:movie:${match.tmdbId}` : `jf:${jfId || match.title}`;
+
+  // Sync reactive poster radial glow on the Finder card + right-hand Inspector dock!
+  if (match.posterUrl) {
+    getPosterColor(match.posterUrl).then((color) => {
+      if (color && finderCard) {
+        applyReactiveCardGlow(finderCard, color);
+      }
+    });
+  }
+  selectInspectorItem({
+    key: entryKey,
+    source: match.tmdbId ? "seerr" : "jellyfin",
+    id: jfId || undefined,
+    jellyfinMediaId: jfId || null,
+    tmdbId: match.tmdbId || null,
+    mediaType: "movie",
+    mediaStatus: match.mediaStatus || (jfId ? 5 : 1),
+    title: match.title,
+    year: match.year,
+    rating: match.rating,
+    overview: match.overview,
+    posterUrl: match.posterUrl,
+  });
+
+  const facts = [];
+  if (match.totalSelectedTags > 0) {
+    const pct = Math.round((match.matchedTags.length / match.totalSelectedTags) * 100);
+    facts.push(
+      `<span class="fs-badge is-available">Matched ${match.matchedTags.length}/${match.totalSelectedTags} Tags (${pct}%)</span>`
+    );
+  } else {
+    facts.push(`<span class="fs-badge is-processing">Random Surprise Pick</span>`);
+  }
+  if (badge) facts.push(`<span class="fs-badge ${badge.cls}">${esc(badge.text)}</span>`);
+  if (match.year) facts.push(`<span class="ui-pill">${esc(match.year)}</span>`);
+  if (match.runtimeMinutes) {
+    facts.push(`<span class="ui-pill">${match.runtimeMinutes} min</span>`);
+    const ends = fmtEndsAt(match.runtimeMinutes * 60);
+    if (ends) facts.push(`<span class="ui-pill">Ends at ${esc(ends)}</span>`);
+  }
+  if (typeof match.rating === "number" && match.rating > 0) {
+    facts.push(`<span class="ui-pill">★ ${match.rating.toFixed(1)}</span>`);
+  }
+
+  // Build visual tag-hit vs tag-miss breakdown
+  const selectedArr = [...state.finder.selectedTags];
+  const hitSet = new Set(match.matchedTags || []);
+  let tagBreakdownHtml = "";
+  if (selectedArr.length > 0) {
+    const chips = selectedArr.map((t) =>
+      hitSet.has(t)
+        ? `<span class="fs-match-chip is-hit">✓ ${esc(t)}</span>`
+        : `<span class="fs-match-chip is-miss">${esc(t)}</span>`
+    );
+    for (const g of match.genres || []) {
+      if (!state.finder.selectedTags.has(g)) {
+        chips.push(`<span class="fs-genre-chip">${esc(g)}</span>`);
+      }
+    }
+    tagBreakdownHtml = `<div class="fs-finder-match-row">${chips.join("")}</div>`;
+  } else if (match.genres?.length > 0) {
+    tagBreakdownHtml = `<div class="fs-detail-genres">${match.genres
+      .map((g) => `<span class="fs-genre-chip">${esc(g)}</span>`)
+      .join("")}</div>`;
+  }
+
+  const posterHtml = match.posterUrl
+    ? `<img src="${esc(match.posterUrl)}" alt="${esc(match.title)}" />`
+    : `<div class="fs-poster-fallback">${esc(match.title)}</div>`;
+
+  host.innerHTML = `
+    <div class="fs-detail-hero">
+      ${match.backdropUrl ? `<div class="fs-detail-backdrop" style="background-image:url('${esc(match.backdropUrl)}')"></div>` : ""}
+      <div class="fs-detail-hero-inner">
+        <div class="fs-detail-poster">${posterHtml}</div>
+        <div class="fs-detail-main">
+          <h2 class="fs-detail-title">${esc(match.title)}</h2>
+          ${match.tagline ? `<div class="fs-detail-tagline">“${esc(match.tagline)}”</div>` : ""}
+          <div class="fs-detail-facts">${facts.join("")}</div>
+          ${tagBreakdownHtml}
+          <div class="fs-detail-overview">${esc(match.overview || "No synopsis available.")}</div>
+          <div class="fs-detail-cta-row" data-role="finder-ctas"></div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  attachResilientImage(host.querySelector(".fs-detail-poster img"), match.title);
+
+  const ctas = host.querySelector('[data-role="finder-ctas"]');
+
+  // 1. Primary Action: Watch Now (if in Jellyfin) OR Download / Request via Seerr!
+  if (jfId) {
+    const btnWatch = document.createElement("button");
+    btnWatch.type = "button";
+    btnWatch.className = "ui-btn is-accent";
+    btnWatch.textContent = "▶ Watch Now";
+    btnWatch.addEventListener("click", () =>
+      playJellyfinItem(jfId, {
+        mediaType: "movie",
+        title: match.title,
+        year: match.year ? Number(match.year) : undefined,
+        tmdbId: match.tmdbId,
+        posterUrl: match.posterUrl,
+        rating: match.rating,
+        overview: match.overview,
+        runtimeMinutes: match.runtimeMinutes,
+      })
+    );
+    ctas.appendChild(btnWatch);
+  } else if (match.tmdbId && state.seerrConnected) {
+    const canRequest = !match.mediaStatus || match.mediaStatus === 1;
+    const btnDl = document.createElement("button");
+    btnDl.type = "button";
+    btnDl.className = `ui-btn${canRequest ? " is-accent" : ""}`;
+    btnDl.textContent = canRequest ? "⬇ Download / Request HD" : badge?.text || "Requested";
+    btnDl.disabled = !canRequest;
+    if (canRequest) {
+      btnDl.addEventListener("click", () =>
+        runButtonAction(
+          btnDl,
+          async () => {
+            await invoke("seerr_request_media", {
+              mediaType: "movie",
+              tmdbId: match.tmdbId,
+              is4k: false,
+            });
+            match.mediaStatus = 2;
+            showToast(`Queued "${match.title}" for download on Seerr!`, "ok");
+            loadRequests(true);
+          },
+          { pendingLabel: "REQUESTING…", okLabel: "QUEUED ✓" }
+        )
+      );
+    }
+    ctas.appendChild(btnDl);
+
+    if (canRequest) {
+      const btn4k = document.createElement("button");
+      btn4k.type = "button";
+      btn4k.className = "ui-btn";
+      btn4k.textContent = "⬇ Download 4K";
+      btn4k.addEventListener("click", () =>
+        runButtonAction(
+          btn4k,
+          async () => {
+            await invoke("seerr_request_media", {
+              mediaType: "movie",
+              tmdbId: match.tmdbId,
+              is4k: true,
+            });
+            match.mediaStatus = 2;
+            showToast(`Queued 4K "${match.title}" on Seerr!`, "ok");
+            loadRequests(true);
+          },
+          { pendingLabel: "REQUESTING…", okLabel: "QUEUED 4K ✓" }
+        )
+      );
+      ctas.appendChild(btn4k);
+    }
+  }
+
+  // 2. Add / Save to Watchlist button
+  const btnAdd = document.createElement("button");
+  btnAdd.type = "button";
+  const syncAddLabel = () => {
+    const saved = isInWatchlist(entryKey);
+    btnAdd.className = `ui-btn${saved ? " active" : ""}`;
+    btnAdd.textContent = saved ? "✓ In Watchlist" : "+ Add to Watchlist";
+  };
+  syncAddLabel();
+  btnAdd.addEventListener("click", () => {
+    toggleWatchlistEntry({
+      key: entryKey,
+      tmdbId: match.tmdbId || null,
+      jellyfinMediaId: jfId || null,
+      mediaType: "movie",
+      title: match.title,
+      year: match.year,
+      rating: match.rating,
+      overview: match.overview,
+      posterUrl: match.posterUrl,
+      mediaStatus: match.mediaStatus || (jfId ? 5 : 1),
+    });
+    syncAddLabel();
+  });
+  ctas.appendChild(btnAdd);
+
+  // 3. Watch 1080p Trailer button
+  if (match.trailerKey || match.trailerUrl) {
+    const btnTr = document.createElement("button");
+    btnTr.type = "button";
+    btnTr.className = "ui-btn";
+    btnTr.textContent = "▶ Watch Trailer";
+    btnTr.addEventListener("click", () =>
+      openTrailerModal(
+        {
+          name: `${match.title} — Trailer`,
+          key: match.trailerKey || "",
+          url: match.trailerUrl || "",
+        },
+        match.title
+      )
+    );
+    ctas.appendChild(btnTr);
+  }
+
+  // 4. Full Details button (view actors, recommendations, etc.)
+  const btnDet = document.createElement("button");
+  btnDet.type = "button";
+  btnDet.className = "ui-btn";
+  btnDet.textContent = "Full Details";
+  btnDet.addEventListener("click", () =>
+    openMediaDetail({
+      key: entryKey,
+      source: match.tmdbId ? "seerr" : "jellyfin",
+      id: jfId || undefined,
+      jellyfinMediaId: jfId || null,
+      tmdbId: match.tmdbId || null,
+      mediaType: "movie",
+      mediaStatus: match.mediaStatus || (jfId ? 5 : 1),
+      title: match.title,
+      year: match.year,
+      rating: match.rating,
+      overview: match.overview,
+      posterUrl: match.posterUrl,
+      backdropUrl: match.backdropUrl,
+    })
+  );
+  ctas.appendChild(btnDet);
+
+  // 5. Roll Another button right inside the card too!
+  const btnAgain = document.createElement("button");
+  btnAgain.type = "button";
+  btnAgain.className = "ui-btn";
+  btnAgain.textContent = "Roll Another";
+  btnAgain.addEventListener("click", () => runButtonAction(btnAgain, rollFinderMovie, { pendingLabel: "ROLLING…", okLabel: "DEALT ✓" }));
+  ctas.appendChild(btnAgain);
+}
+
+async function rollFinderMovie() {
+  if (!state.seerrConnected && !state.jellyfinConnected) {
+    throw new Error("Connect Seerr or Jellyfin in Settings first");
+  }
+  const selectedTags = [...state.finder.selectedTags];
+  const res = await invoke("find_random_movie", {
+    selectedTags,
+    scope: state.finder.scope,
+    excludeKeys: state.finder.seenKeys,
+  });
+  const seenKey = res.tmdbId ? `tmdb:${res.tmdbId}` : `jf:${res.jellyfinMediaId || res.title}`;
+  if (!state.finder.seenKeys.includes(seenKey)) {
+    state.finder.seenKeys.push(seenKey);
+  }
+  state.finder.currentMatch = res;
+  updateFinderHeaderTelemetry();
+  renderFinderResultCard(res);
 }
 
 // ============================================================================
@@ -3239,6 +3723,7 @@ async function boot() {
   initRangeScrollWheel();
   initStudioMicroInteractions();
   setupInfiniteScrollSentinels();
+  initFinderTagsUI();
 
   themeSelect.addEventListener("change", () => {
     applyStudioTheme(themeSelect.value);
@@ -3306,6 +3791,39 @@ async function boot() {
       loadRequests(true);
     });
   });
+
+  // Steam-Style "Find a Movie" controls
+  document.querySelectorAll("#finderScopeSeg .ui-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#finderScopeSeg .ui-seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.finder.scope = btn.dataset.scope;
+      state.finder.seenKeys = [];
+      updateFinderHeaderTelemetry();
+    });
+  });
+
+  document.getElementById("btnFinderClearTags").addEventListener("click", () => {
+    state.finder.selectedTags.clear();
+    state.finder.seenKeys = [];
+    document.querySelectorAll("#finderTagsGrid .fs-tag-chip.active").forEach((c) => c.classList.remove("active"));
+    updateFinderHeaderTelemetry();
+  });
+
+  document.getElementById("btnFinderRoll").addEventListener("click", (e) =>
+    runButtonAction(
+      e.currentTarget,
+      async () => {
+        try {
+          await rollFinderMovie();
+        } catch (err) {
+          showToast(String(err), "warn");
+          throw err;
+        }
+      },
+      { pendingLabel: "ROLLING…", okLabel: "FOUND ✓" }
+    )
+  );
 
   // Refresh & Search capsules
   document.getElementById("btnRefreshLibrary").addEventListener("click", (e) =>
@@ -3922,6 +4440,7 @@ async function boot() {
       applyStudioTheme(cfg.ui.theme);
     }
     hydrateSettingsForm(cfg);
+    renderFinderWatchlist();
 
     const tasks = [];
     if (cfg.servers.jellyfinUrl && cfg.servers.jellyfinToken && cfg.servers.jellyfinUserId) {

@@ -18,6 +18,7 @@
       <nav class="ui-nav-tabs" id="mainNav" aria-label="Main Navigation">
         <button type="button" class="ui-nav-item active" data-view="home">Library</button>
         <button type="button" class="ui-nav-item" data-view="discover">Discover</button>
+        <button type="button" class="ui-nav-item" data-view="finder">Find a Movie</button>
         <button type="button" class="ui-nav-item" data-view="requests">Requests</button>
         <button type="button" class="ui-nav-item" data-view="player">Player</button>
         <button type="button" class="ui-nav-item" data-view="settings">Settings</button>
@@ -133,6 +134,54 @@
                 <div class="fs-empty-hint">Connect Seerr (Jellyseerr / Overseerr) in Settings to browse &amp; request titles.</div>
               </div>
               <div class="fs-scroll-sentinel" id="discoverSentinel"></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- FIND A MOVIE (Steam-Style Tag Matcher: >=50% Tag Rule + Add / Download / Play) -->
+        <div class="ui-stack fs-fill-pane" data-pane="finder" hidden>
+          <section class="ui-card fs-reactive-card" id="finderCard">
+            <div class="ui-card-head">
+              <div class="ui-card-title-group">
+                <h2 class="ui-card-title">Find a Movie</h2>
+                <span class="ui-subtag" id="finderThresholdTag">0 TAGS SELECTED · SURPRISE ROLL</span>
+              </div>
+              <div class="fs-toolbar">
+                <div class="ui-seg-group" id="finderScopeSeg" data-pill-key="finder-scope">
+                  <button type="button" class="ui-seg-btn active" data-scope="all">All</button>
+                  <button type="button" class="ui-seg-btn" data-scope="download">To Download</button>
+                  <button type="button" class="ui-seg-btn" data-scope="library">In Library</button>
+                </div>
+                <button type="button" class="ui-btn" id="btnFinderClearTags">Clear</button>
+                <button type="button" class="ui-btn is-accent" id="btnFinderRoll">Find Random Movie</button>
+              </div>
+            </div>
+
+            <div class="fs-card-scroll" id="finderScroll">
+              <div class="fs-finder-layout">
+                <div class="fs-finder-tags-box">
+                  <div class="fs-finder-tags-head">
+                    <span class="ui-field-label">Select Genre &amp; Vibe Tags (every roll matches at least half of your chosen tags)</span>
+                    <span class="ui-subtag" id="finderHistoryTag">0 ROLLED</span>
+                  </div>
+                  <div class="fs-finder-tags-grid" id="finderTagsGrid"></div>
+                </div>
+
+                <div class="fs-finder-result-host" id="finderResultHost">
+                  <div class="fs-finder-empty">
+                    <div class="ui-card-title">Steam-Style Movie Recommender</div>
+                    <div class="ui-row-desc">Toggle the genres, eras, or rating vibe you want above and click <strong>Find Random Movie</strong> — you can add contenders to your Watchlist, download them via Seerr, or watch right away.</div>
+                  </div>
+                </div>
+
+                <div class="fs-detail-section" id="finderWatchlistSection" hidden>
+                  <div class="fs-detail-sec-head">
+                    <span class="fs-detail-sec-title">Saved Watchlist</span>
+                    <span class="ui-subtag" id="finderWatchlistCount">0 SAVED</span>
+                  </div>
+                  <div class="fs-poster-grid" id="finderWatchlistGrid"></div>
+                </div>
+              </div>
             </div>
           </section>
         </div>

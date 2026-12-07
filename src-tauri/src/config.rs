@@ -49,6 +49,21 @@ impl Default for ServerConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WatchlistItem {
+    pub key: String,
+    pub tmdb_id: Option<u64>,
+    pub jellyfin_media_id: Option<String>,
+    pub media_type: String,
+    pub title: String,
+    pub year: Option<String>,
+    pub rating: Option<f64>,
+    pub overview: String,
+    pub poster_url: Option<String>,
+    pub media_status: u8,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiPrefs {
@@ -63,6 +78,7 @@ pub struct UiPrefs {
     pub feature_bumper: bool,
     pub ice_cream_break: bool,
     pub ice_cream_break_percent: u32,
+    pub watchlist: Vec<WatchlistItem>,
     pub full_bounds: WindowBounds,
     pub compact_bounds: WindowBounds,
 }
@@ -80,6 +96,7 @@ impl Default for UiPrefs {
             feature_bumper: true,
             ice_cream_break: false,
             ice_cream_break_percent: 50,
+            watchlist: Vec::new(),
             full_bounds: WindowBounds::default(),
             compact_bounds: WindowBounds::default(),
         }

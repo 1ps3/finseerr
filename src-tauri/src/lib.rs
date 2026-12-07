@@ -123,6 +123,7 @@ async fn update_ui_prefs(
     cfg.ui.feature_bumper = prefs.feature_bumper;
     cfg.ui.ice_cream_break = prefs.ice_cream_break;
     cfg.ui.ice_cream_break_percent = prefs.ice_cream_break_percent.min(100);
+    cfg.ui.watchlist = prefs.watchlist;
     let out = cfg.ui.clone();
     drop(cfg);
     schedule_debounced_config_save(app, Arc::clone(&state.config));
@@ -692,6 +693,28 @@ async fn resolve_cinema_trailer(
 }
 
 #[tauri::command]
+async fn find_random_movie(
+    state: State<'_, AppState>,
+    selected_tags: Vec<String>,
+    scope: String,
+    exclude_keys: Vec<String>,
+) -> Result<seerr::RandomMovieMatch, String> {
+    let servers = state.config.lock().await.servers.clone();
+    let (lib_candidates, tmdb_map) =
+        jellyfin::get_library_finder_candidates(&state.http, &servers).await;
+    seerr::find_random_movie_by_tags(
+        &state.http,
+        &servers,
+        &selected_tags,
+        &scope,
+        &exclude_keys,
+        lib_candidates,
+        &tmdb_map,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn seerr_request_media(
     state: State<'_, AppState>,
     media_type: String,
@@ -852,6 +875,7 @@ pub fn run() {
             seerr_request_media,
             get_cinema_trailers,
             resolve_cinema_trailer,
+            find_random_movie,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FinSeerr");
