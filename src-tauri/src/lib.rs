@@ -117,6 +117,7 @@ async fn update_ui_prefs(
     cfg.ui.active_tab = prefs.active_tab;
     cfg.ui.prefer_direct_play = prefs.prefer_direct_play;
     cfg.ui.report_watch_progress = prefs.report_watch_progress;
+    cfg.ui.watch_trailers = prefs.watch_trailers;
     let out = cfg.ui.clone();
     drop(cfg);
     schedule_debounced_config_save(app, Arc::clone(&state.config));
@@ -606,6 +607,77 @@ async fn seerr_requests(
 }
 
 #[tauri::command]
+async fn get_cinema_trailers(
+    state: State<'_, AppState>,
+    item_id: Option<String>,
+    tmdb_id: Option<u64>,
+    year: Option<u32>,
+) -> Result<Vec<seerr::CinemaTrailerItem>, String> {
+    let servers = state.config.lock().await.servers.clone();
+
+    // Resolve year & tmdb_id from Jellyfin item if not already known on the caller side
+    let mut resolved_year = year.unwrap_or(0);
+    let mut resolved_tmdb = tmdb_id;
+    if (resolved_year == 0 || resolved_tmdb.is_none()) && item_id.is_some() {
+        if let Ok(detail) =
+            jellyfin::get_item_detail(&state.http, &servers, item_id.as_deref().unwrap_or("")).await
+        {
+            if resolved_year == 0 {
+                resolved_year = detail.item.year.unwrap_or(0);
+            }
+            if resolved_tmdb.is_none() {
+                resolved_tmdb = detail.item.tmdb_id;
+            }
+        }
+    }
+    if resolved_year < 1920 {
+        resolved_year = 2024;
+    }
+
+    let (seerr_res, jf_res) = tokio::join!(
+        seerr::get_era_trailers(&state.http, &servers, resolved_year, resolved_tmdb),
+        jellyfin::get_library_era_trailers(
+            &state.http,
+            &servers,
+            resolved_year,
+            item_id.as_deref(),
+        ),
+    );
+
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut pool = Vec::new();
+    if let Ok(list) = seerr_res {
+        for t in list {
+            if seen_keys.insert(t.youtube_key.clone()) {
+                pool.push(t);
+            }
+        }
+    }
+    if let Ok(list) = jf_res {
+        for t in list {
+            if seen_keys.insert(t.youtube_key.clone()) {
+                pool.push(t);
+            }
+        }
+    }
+
+    // Fisher-Yates random shuffle using high-entropy system timestamp seed
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    for i in (1..pool.len()).rev() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let j = (seed as usize) % (i + 1);
+        pool.swap(i, j);
+    }
+
+    Ok(pool)
+}
+
+#[tauri::command]
 async fn seerr_request_media(
     state: State<'_, AppState>,
     media_type: String,
@@ -764,6 +836,7 @@ pub fn run() {
             seerr_search,
             seerr_requests,
             seerr_request_media,
+            get_cinema_trailers,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FinSeerr");

@@ -57,6 +57,7 @@ pub struct UiPrefs {
     pub active_tab: String,
     pub prefer_direct_play: bool,
     pub report_watch_progress: bool,
+    pub watch_trailers: bool,
     pub full_bounds: WindowBounds,
     pub compact_bounds: WindowBounds,
 }
@@ -69,6 +70,7 @@ impl Default for UiPrefs {
             active_tab: "home".to_string(),
             prefer_direct_play: true,
             report_watch_progress: true,
+            watch_trailers: false,
             full_bounds: WindowBounds::default(),
             compact_bounds: WindowBounds::default(),
         }

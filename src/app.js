@@ -95,6 +95,19 @@ const state = {
   isScrubbing: false,
   controlsHideTimer: null,
   lastVolumeBeforeMute: 1,
+
+  // Cinema Pre-Show era trailers state
+  preshow: {
+    active: false,
+    token: 0,
+    featureItemId: null,
+    featureTitle: "",
+    queue: [],
+    index: 0,
+    ytPingTimer: null,
+    hudWakeTimer: null,
+    failedKeys: new Set(),
+  },
 };
 
 // ============================================================================
@@ -652,10 +665,10 @@ function openTrailerModal(trailer, title) {
       </div>
       <div class="fs-trailer-frame-wrap">
         <iframe
-          src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytKey)}?autoplay=1&rel=0&modestbranding=1"
+          src="https://www.youtube.com/embed/${encodeURIComponent(ytKey)}?autoplay=1&rel=0&modestbranding=1&playsinline=1"
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
           allowfullscreen
-          referrerpolicy="strict-origin-when-cross-origin"
+          referrerpolicy="origin"
         ></iframe>
       </div>
     </div>
@@ -908,7 +921,14 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     btnPlay.type = "button";
     btnPlay.className = "ui-btn is-accent";
     btnPlay.textContent = "▶ Play Now";
-    btnPlay.addEventListener("click", () => playJellyfinItem(finalJfId));
+    btnPlay.addEventListener("click", () =>
+      playJellyfinItem(finalJfId, {
+        mediaType,
+        title,
+        year: year ? Number(year) : undefined,
+        tmdbId: discoveredTmdb,
+      })
+    );
     ctaContainer.appendChild(btnPlay);
 
     const btnMpv = document.createElement("button");
@@ -1024,7 +1044,7 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
           </div>
           <span class="ui-pill">${esc(mins ? `${mins} · Play` : "Play")}</span>
         `;
-        row.addEventListener("click", () => playJellyfinItem(ep.id));
+        row.addEventListener("click", () => playJellyfinItem(ep.id, { mediaType: "episode" }));
         epList.appendChild(row);
       }
     };
@@ -1191,7 +1211,12 @@ function createRequestRowElement(req) {
   row.addEventListener("click", (e) => {
     if (e.target.closest('[data-role="play-req"]')) {
       e.stopPropagation();
-      playJellyfinItem(jfId);
+      playJellyfinItem(jfId, {
+        mediaType: req.mediaType,
+        title: req.title,
+        year: req.year ? Number(req.year) : undefined,
+        tmdbId: req.tmdbId,
+      });
       return;
     }
     openMediaDetail(item);
@@ -1223,7 +1248,14 @@ function renderDockQueues() {
         </div>
         <span class="ui-pill">Play</span>
       `;
-      btn.addEventListener("click", () => playJellyfinItem(item.id));
+      btn.addEventListener("click", () =>
+        playJellyfinItem(item.id, {
+          mediaType: item.mediaType,
+          title: item.title,
+          year: item.year,
+          tmdbId: item.tmdbId,
+        })
+      );
       frag.appendChild(btn);
     }
     cwList.appendChild(frag);
@@ -1324,7 +1356,14 @@ function selectInspectorItem(item) {
     btnPlay.type = "button";
     btnPlay.className = "ui-btn is-accent";
     btnPlay.textContent = "Play Now";
-    btnPlay.addEventListener("click", () => playJellyfinItem(jfId));
+    btnPlay.addEventListener("click", () =>
+      playJellyfinItem(jfId, {
+        mediaType: item.mediaType,
+        title: item.title,
+        year: item.year ? Number(item.year) : undefined,
+        tmdbId: item.tmdbId,
+      })
+    );
     actions.appendChild(btnPlay);
 
     const btnMpv = document.createElement("button");
@@ -1962,8 +2001,256 @@ async function reloadCurrentStream(seekSeconds, shouldPlay) {
   }
 }
 
-async function playJellyfinItem(itemId) {
+// ============================================================================
+// Cinema Pre-Show Prompt & Continuous Era-Matched Trailer Engine
+// ============================================================================
+function promptCinemaPreShow(movieTitle, movieYear) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "ui-modal-backdrop";
+    const eraLabel = movieYear ? `${movieYear}` : "Era";
+    backdrop.innerHTML = `
+      <div class="fs-preshow-modal-card" role="dialog" aria-modal="true" aria-label="Cinema Pre-Show">
+        <span class="fs-preshow-kicker">CINEMA PRE-SHOW${movieYear ? ` · ${esc(movieYear)}` : ""}</span>
+        <h3 class="ui-card-title" style="font-size: 15px;">Watch Trailers Before ${esc(movieTitle)}?</h3>
+        <div class="ui-row-desc" style="line-height: 1.5;">
+          Play random theatrical movie trailers from ${esc(eraLabel)} back-to-back until you press <strong>Start Movie</strong>.
+        </div>
+        <div class="fs-preshow-modal-actions">
+          <button type="button" class="ui-btn" data-role="skip-movie">Start Movie</button>
+          <button type="button" class="ui-btn is-accent" data-role="play-trailers">Watch Trailers</button>
+        </div>
+      </div>
+    `;
+
+    let settled = false;
+    const finish = (choice) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      resolve(choice);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") finish("cancel");
+    };
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) finish("cancel");
+    });
+    backdrop.querySelector('[data-role="skip-movie"]').addEventListener("click", () => finish("movie"));
+    backdrop.querySelector('[data-role="play-trailers"]').addEventListener("click", () => finish("trailers"));
+
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(backdrop);
+    backdrop.querySelector('[data-role="play-trailers"]').focus();
+  });
+}
+
+function shuffleArrayInPlace(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function stopCinemaPreShow() {
+  state.preshow.active = false;
+  state.preshow.token++;
+  clearInterval(state.preshow.ytPingTimer);
+  clearTimeout(state.preshow.hudWakeTimer);
+  state.preshow.ytPingTimer = null;
+  const host = document.getElementById("preshowFrameHost");
+  if (host) host.innerHTML = "";
+  const stage = document.getElementById("preshowStage");
+  if (stage) stage.hidden = true;
+}
+
+function wakePreshowHud() {
+  const stage = document.getElementById("preshowStage");
+  if (!stage || stage.hidden) return;
+  stage.classList.add("is-hud-awake");
+  clearTimeout(state.preshow.hudWakeTimer);
+  state.preshow.hudWakeTimer = setTimeout(() => {
+    stage.classList.remove("is-hud-awake");
+  }, 2800);
+}
+
+function loadCurrentPreshowTrailer() {
+  const ps = state.preshow;
+  if (!ps.active || ps.queue.length === 0) return;
+
+  // Filter out any clips whose studio blocked YouTube embedding
+  const playable = ps.queue.filter((t) => !ps.failedKeys.has(t.youtubeKey));
+  if (playable.length === 0) {
+    const targetId = ps.featureItemId;
+    stopCinemaPreShow();
+    showToast("Trailers unavailable for embed — starting feature film", "warn");
+    if (targetId) playJellyfinItem(targetId, { skipPreShow: true });
+    return;
+  }
+
+  if (ps.index >= ps.queue.length) {
+    shuffleArrayInPlace(ps.queue);
+    ps.index = 0;
+  }
+  let current = ps.queue[ps.index];
+  while (ps.failedKeys.has(current.youtubeKey)) {
+    ps.index = (ps.index + 1) % ps.queue.length;
+    current = ps.queue[ps.index];
+  }
+
+  document.getElementById("preshowLoading").hidden = true;
+  document.getElementById("preshowTrailerTitle").textContent = `${current.title} (${current.year})`;
+  wakePreshowHud();
+
+  const host = document.getElementById("preshowFrameHost");
+  host.innerHTML = "";
+  const iframe = document.createElement("iframe");
+  iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(
+    current.youtubeKey
+  )}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1&enablejsapi=1`;
+  iframe.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+  iframe.allowFullscreen = true;
+  iframe.referrerPolicy = "origin";
+  host.appendChild(iframe);
+
+  // Handshake with YouTube IFrame postMessage API so we receive ended (0) & error events
+  clearInterval(ps.ytPingTimer);
+  const sendYtHandshake = () => {
+    if (!ps.active || !iframe.contentWindow) return;
+    try {
+      iframe.contentWindow.postMessage(
+        JSON.stringify({ event: "listening", id: 1, channel: "widget" }),
+        "*"
+      );
+      iframe.contentWindow.postMessage(
+        JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: 1, channel: "widget" }),
+        "*"
+      );
+      iframe.contentWindow.postMessage(
+        JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: 1, channel: "widget" }),
+        "*"
+      );
+    } catch (_) {}
+  };
+  iframe.addEventListener("load", sendYtHandshake);
+  ps.ytPingTimer = setInterval(sendYtHandshake, 1000);
+}
+
+function advancePreshowTrailer(markCurrentFailed = false) {
+  const ps = state.preshow;
+  if (!ps.active || ps.queue.length === 0) return;
+  if (markCurrentFailed && ps.queue[ps.index]) {
+    ps.failedKeys.add(ps.queue[ps.index].youtubeKey);
+  }
+  ps.index++;
+  loadCurrentPreshowTrailer();
+}
+
+async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
+  if (state.nowPlaying) {
+    reportProgress("stop");
+    await destroyHlsAndSession();
+  }
+  videoEl.pause();
+  videoEl.removeAttribute("src");
+  videoEl.load();
+  closePlayerPopovers();
+
+  const token = ++state.preshow.token;
+  state.preshow.active = true;
+  state.preshow.featureItemId = itemId;
+  state.preshow.featureTitle = title || "Feature Movie";
+  state.preshow.queue = [];
+  state.preshow.index = 0;
+  state.preshow.failedKeys = new Set();
+
+  playerEmpty.hidden = true;
+  playerStage.classList.remove("has-media");
+  const preshowStage = document.getElementById("preshowStage");
+  const preshowLoading = document.getElementById("preshowLoading");
+  preshowStage.hidden = false;
+  preshowLoading.hidden = false;
+  document.getElementById("preshowLoadingTitle").textContent = "Dimming the lights…";
+  document.getElementById("preshowLoadingDesc").textContent = year
+    ? `Curating ${year} theatrical previews before ${title}`
+    : `Curating theatrical previews before ${title}`;
+  document.getElementById("preshowUpNext").textContent = `Up Next: ${title}`;
+  document.getElementById("preshowTrailerTitle").textContent = "Loading Previews…";
+
+  if (state.windowMode === "full") {
+    selectView("player", { preserveHistory: true });
+  }
+
   try {
+    const trailers = await invoke("get_cinema_trailers", {
+      itemId,
+      tmdbId: tmdbId || null,
+      year: year || null,
+    });
+    if (!state.preshow.active || token !== state.preshow.token) return;
+
+    if (!trailers || trailers.length === 0) {
+      stopCinemaPreShow();
+      showToast("No era-matched trailers found — starting movie", "warn");
+      await playJellyfinItem(itemId, { skipPreShow: true });
+      return;
+    }
+
+    state.preshow.queue = trailers;
+    state.preshow.index = 0;
+    loadCurrentPreshowTrailer();
+  } catch (err) {
+    if (!state.preshow.active || token !== state.preshow.token) return;
+    stopCinemaPreShow();
+    showToast(`Skipping trailers (${err})`, "warn");
+    await playJellyfinItem(itemId, { skipPreShow: true });
+  }
+}
+
+async function playJellyfinItem(itemId, metaHint = null) {
+  try {
+    // Check if Watch Trailers (Cinema Pre-Show) is enabled for Movies
+    if (state.config?.ui?.watchTrailers && !metaHint?.skipPreShow) {
+      let mediaType = metaHint?.mediaType;
+      let title = metaHint?.title;
+      let year = metaHint?.year;
+      let tmdbId = metaHint?.tmdbId;
+
+      if (!mediaType || !title) {
+        const known =
+          state.library.find((x) => x.id === itemId) ||
+          state.continueWatching.find((x) => x.id === itemId);
+        if (known) {
+          mediaType = mediaType || known.mediaType;
+          title = title || known.title;
+          year = year || known.year;
+          tmdbId = tmdbId || known.tmdbId;
+        } else {
+          try {
+            const det = await invoke("jellyfin_item_detail", { itemId });
+            mediaType = det.item.mediaType;
+            title = det.item.title;
+            year = det.item.year;
+            tmdbId = det.item.tmdbId;
+          } catch (_) {}
+        }
+      }
+
+      if (mediaType === "movie") {
+        const choice = await promptCinemaPreShow(title || "Movie", year);
+        if (choice === "cancel") return;
+        if (choice === "trailers") {
+          await startCinemaPreShow({ itemId, title: title || "Movie", year, tmdbId });
+          return;
+        }
+      }
+    }
+
+    stopCinemaPreShow();
+
     if (state.nowPlaying) {
       reportProgress("stop");
       await destroyHlsAndSession();
@@ -2045,6 +2332,10 @@ function hydrateSettingsForm(cfg) {
   document.getElementById("inpSeerrUser").value = cfg.servers.seerrUser || cfg.servers.jellyfinUsername || "";
   document.getElementById("inpSeerrKey").value = cfg.servers.seerrApiKey || "";
   document.getElementById("inpMpvPath").value = cfg.servers.mpvPath || "mpv";
+
+  const swTrailers = document.getElementById("swWatchTrailers");
+  swTrailers.classList.toggle("on", !!cfg.ui.watchTrailers);
+  swTrailers.setAttribute("aria-checked", String(!!cfg.ui.watchTrailers));
 
   const swSync = document.getElementById("swSyncProgress");
   swSync.classList.toggle("on", !!cfg.ui.reportWatchProgress);
@@ -2315,6 +2606,41 @@ async function boot() {
   document.getElementById("btnPlayerMpv").addEventListener("click", openCurrentInMpv);
   document.getElementById("btnCompactMpv").addEventListener("click", openCurrentInMpv);
   document.getElementById("btnPlayerFullscreen").addEventListener("click", toggleFullscreen);
+
+  // Cinema Pre-Show controls & YouTube IFrame API event listener
+  document.getElementById("btnPreshowNext").addEventListener("click", () => advancePreshowTrailer(false));
+  document.getElementById("btnPreshowFullscreen").addEventListener("click", toggleFullscreen);
+  document.getElementById("btnPreshowStartMovie").addEventListener("click", () => {
+    const targetId = state.preshow.featureItemId;
+    stopCinemaPreShow();
+    if (targetId) {
+      playJellyfinItem(targetId, { skipPreShow: true });
+    }
+  });
+  document.getElementById("preshowStage").addEventListener("mousemove", wakePreshowHud);
+
+  window.addEventListener("message", (ev) => {
+    if (!state.preshow.active) return;
+    if (typeof ev.origin === "string" && !ev.origin.includes("youtube")) return;
+    if (typeof ev.data !== "string") return;
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.event === "onStateChange" && msg.info === 0) {
+        // Current trailer finished -> automatically roll next random era trailer!
+        advancePreshowTrailer(false);
+      } else if (
+        msg.event === "infoDelivery" &&
+        msg.info &&
+        typeof msg.info.playerState === "number" &&
+        msg.info.playerState === 0
+      ) {
+        advancePreshowTrailer(false);
+      } else if (msg.event === "onError") {
+        // Studio disabled embed on this trailer -> skip seamlessly to the next trailer!
+        advancePreshowTrailer(true);
+      }
+    } catch (_) {}
+  });
 
   let clickTimer = null;
   videoEl.addEventListener("click", () => {
@@ -2601,6 +2927,16 @@ async function boot() {
       },
       { pendingLabel: "SAVING…", okLabel: "SAVED ✓" }
     );
+  });
+
+  document.getElementById("swWatchTrailers").addEventListener("click", (e) => {
+    const sw = e.currentTarget;
+    const on = sw.classList.toggle("on");
+    sw.setAttribute("aria-checked", String(on));
+    if (state.config) {
+      state.config.ui.watchTrailers = on;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
   });
 
   document.getElementById("swSyncProgress").addEventListener("click", (e) => {

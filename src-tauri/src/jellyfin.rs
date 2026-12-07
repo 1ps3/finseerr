@@ -1220,6 +1220,111 @@ pub async fn stop_active_encoding(
     Ok(())
 }
 
+fn extract_youtube_id(url: &str) -> Option<String> {
+    if let Some(pos) = url.find("v=") {
+        let rest = &url[pos + 2..];
+        let key: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if key.len() == 11 {
+            return Some(key);
+        }
+    }
+    for prefix in ["youtu.be/", "embed/"] {
+        if let Some(pos) = url.find(prefix) {
+            let rest = &url[pos + prefix.len()..];
+            let key: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if key.len() == 11 {
+                return Some(key);
+            }
+        }
+    }
+    None
+}
+
+pub async fn get_library_era_trailers(
+    client: &Client,
+    cfg: &ServerConfig,
+    target_year: u32,
+    exclude_item_id: Option<&str>,
+) -> Result<Vec<crate::seerr::CinemaTrailerItem>, String> {
+    let base = normalize_base_url(&cfg.jellyfin_url);
+    let token = cfg.jellyfin_token.trim();
+    let user_id = cfg.jellyfin_user_id.trim();
+    if base.is_empty() || token.is_empty() || user_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    let years = format!(
+        "{},{},{}",
+        target_year.saturating_sub(1).max(1950),
+        target_year,
+        target_year + 1
+    );
+    let resp = client
+        .get(format!("{base}/Users/{user_id}/Items"))
+        .header("Authorization", auth_header(Some(token)))
+        .query(&[
+            ("Recursive", "true"),
+            ("IncludeItemTypes", "Movie"),
+            ("Years", years.as_str()),
+            ("Fields", "RemoteTrailers"),
+            ("EnableImages", "false"),
+            ("Limit", "40"),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Jellyfin era trailers failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let val: Value = resp.json().await.unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    if let Some(arr) = val.get("Items").and_then(|a| a.as_array()) {
+        for v in arr {
+            let id = v.get("Id").and_then(|x| x.as_str()).unwrap_or("");
+            if Some(id) == exclude_item_id {
+                continue;
+            }
+            let title = v
+                .get("Name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("Feature Preview")
+                .to_string();
+            let yr = v
+                .get("ProductionYear")
+                .and_then(|x| x.as_u64())
+                .map(|y| y.to_string())
+                .unwrap_or_else(|| target_year.to_string());
+            if let Some(rt_arr) = v.get("RemoteTrailers").and_then(|a| a.as_array()) {
+                for t in rt_arr {
+                    if let Some(u) = t.get("Url").and_then(|x| x.as_str()) {
+                        if let Some(key) = extract_youtube_id(u) {
+                            let tname = t
+                                .get("Name")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("Official Trailer")
+                                .to_string();
+                            out.push(crate::seerr::CinemaTrailerItem {
+                                title: title.clone(),
+                                year: yr.clone(),
+                                trailer_name: tname,
+                                youtube_key: key.clone(),
+                                youtube_url: format!("https://www.youtube.com/watch?v={key}"),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub async fn report_progress(
     client: &Client,
     cfg: &ServerConfig,

@@ -197,6 +197,30 @@
                 <div class="ui-row-desc">Select any movie or episode from Library, Discover, or Requests.</div>
               </div>
 
+              <!-- Cinema Pre-Show Era Trailer Stage -->
+              <div class="fs-preshow-stage" id="preshowStage" hidden>
+                <div class="fs-preshow-video-wrap" id="preshowFrameHost"></div>
+                <div class="fs-preshow-loading" id="preshowLoading">
+                  <span class="fs-preshow-kicker">CINEMA PRE-SHOW</span>
+                  <div class="ui-card-title" id="preshowLoadingTitle">Dimming the lights…</div>
+                  <div class="ui-row-desc" id="preshowLoadingDesc">Finding theatrical trailers from this era</div>
+                </div>
+                <div class="fs-preshow-hud-top">
+                  <div class="fs-preshow-meta">
+                    <div class="fs-preshow-badges">
+                      <span class="fs-preshow-pill">CINEMA PRE-SHOW</span>
+                      <span class="ui-pill" id="preshowUpNext">Up Next: Feature</span>
+                    </div>
+                    <div class="fs-video-title" id="preshowTrailerTitle">Loading Previews…</div>
+                  </div>
+                </div>
+                <div class="fs-preshow-hud-bottom">
+                  <button type="button" class="ui-btn" id="btnPreshowNext">Next Trailer</button>
+                  <button type="button" class="ui-btn" id="btnPreshowFullscreen">Fullscreen</button>
+                  <button type="button" class="ui-btn is-accent" id="btnPreshowStartMovie">▶ Start Movie</button>
+                </div>
+              </div>
+
               <!-- Top In-Video Bar (Title + MPV / Mini Player / Compact Window Controls) -->
               <div class="fs-video-top" id="videoTopBar" data-tauri-drag-region>
                 <div class="fs-video-title-wrap" data-tauri-drag-region>
@@ -425,7 +449,14 @@
           </section>
 
           <section class="ui-settings-group">
-            <div class="ui-section-title">External Player &amp; Sync</div>
+            <div class="ui-section-title">Cinema &amp; Playback</div>
+            <div class="ui-settings-row">
+              <div>
+                <div class="ui-row-title">Watch Trailers</div>
+                <div class="ui-row-desc">Ask to play random era-matched cinema trailers before starting a movie</div>
+              </div>
+              <button type="button" class="ui-switch" id="swWatchTrailers" role="switch" aria-checked="false" aria-label="Watch Trailers"></button>
+            </div>
             <div class="ui-settings-row">
               <div>
                 <div class="ui-row-title">MPV Executable Path</div>

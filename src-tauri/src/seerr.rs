@@ -853,6 +853,197 @@ pub async fn get_media_detail(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CinemaTrailerItem {
+    pub title: String,
+    pub year: String,
+    pub trailer_name: String,
+    pub youtube_key: String,
+    pub youtube_url: String,
+}
+
+/// Fetches a pool of era-matched movie trailers that would have played in theaters
+/// right before a movie from `target_year` (focusing on `target_year` and `target_year + 1`,
+/// plus `target_year - 1` if needed for brand-new current-year releases).
+pub async fn get_era_trailers(
+    client: &Client,
+    cfg: &ServerConfig,
+    target_year: u32,
+    exclude_tmdb_id: Option<u64>,
+) -> Result<Vec<CinemaTrailerItem>, String> {
+    let base = normalize_base_url(&cfg.seerr_url);
+    if base.is_empty() || !has_seerr_auth(cfg) {
+        return Err("Seerr is not configured".to_string());
+    }
+
+    let start_year = target_year.saturating_sub(1).max(1950);
+    let end_year = target_year + 1;
+    let gte = format!("{target_year}-01-01");
+    let lte = format!("{end_year}-12-31");
+    let fallback_gte = format!("{start_year}-01-01");
+    let fallback_lte = format!("{target_year}-12-31");
+
+    // Fetch 2 pages of movies in [target_year .. target_year+1], plus 1 page in [target_year-1 .. target_year]
+    let url = format!("{base}/api/v1/discover/movies");
+    let (p1, p2, p3) = tokio::join!(
+        apply_auth(client.get(&url), cfg)
+            .query(&[
+                ("page", "1"),
+                ("primaryReleaseDateGte", gte.as_str()),
+                ("primaryReleaseDateLte", lte.as_str()),
+            ])
+            .send(),
+        apply_auth(client.get(&url), cfg)
+            .query(&[
+                ("page", "2"),
+                ("primaryReleaseDateGte", gte.as_str()),
+                ("primaryReleaseDateLte", lte.as_str()),
+            ])
+            .send(),
+        apply_auth(client.get(&url), cfg)
+            .query(&[
+                ("page", "1"),
+                ("primaryReleaseDateGte", fallback_gte.as_str()),
+                ("primaryReleaseDateLte", fallback_lte.as_str()),
+            ])
+            .send(),
+    );
+
+    let mut candidate_ids: Vec<(u64, String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(ex) = exclude_tmdb_id {
+        seen.insert(ex);
+    }
+
+    for resp_res in [p1, p2, p3] {
+        if let Ok(resp) = resp_res {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(arr) = val.get("results").and_then(|a| a.as_array()) {
+                        for v in arr {
+                            let Some(id) = v.get("id").and_then(|x| x.as_u64()) else {
+                                continue;
+                            };
+                            if !seen.insert(id) {
+                                continue;
+                            }
+                            let ds = v
+                                .get("releaseDate")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("");
+                            let yr_num = ds
+                                .get(..4)
+                                .and_then(|y| y.parse::<u32>().ok())
+                                .unwrap_or(0);
+                            // Keep only movies within [target_year - 1 ..= target_year + 1] if dates returned
+                            if yr_num > 0 && (yr_num < start_year || yr_num > end_year) {
+                                continue;
+                            }
+                            let title = v
+                                .get("title")
+                                .or_else(|| v.get("name"))
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("Feature Preview")
+                                .to_string();
+                            let yr_str = if yr_num > 0 {
+                                yr_num.to_string()
+                            } else {
+                                target_year.to_string()
+                            };
+                            candidate_ids.push((id, title, yr_str));
+                            if candidate_ids.len() >= 22 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if candidate_ids.len() >= 22 {
+            break;
+        }
+    }
+
+    // Fetch YouTube trailer keys for candidates in parallel
+    let mut handles = Vec::with_capacity(candidate_ids.len());
+    for (tmdb_id, fallback_title, fallback_year) in candidate_ids {
+        let c = client.clone();
+        let b = base.clone();
+        let cfg_clone = cfg.clone();
+        handles.push(tokio::spawn(async move {
+            let r = apply_auth(c.get(format!("{b}/api/v1/movie/{tmdb_id}")), &cfg_clone)
+                .send()
+                .await
+                .ok()?;
+            if !r.status().is_success() {
+                return None;
+            }
+            let d: Value = r.json().await.ok()?;
+            let vids = d.get("relatedVideos")?.as_array()?;
+
+            // Prefer Official Trailer, then any Trailer, then Teaser
+            let mut best: Option<(u8, String, String, String)> = None;
+            for v in vids {
+                let site = v.get("site").and_then(|x| x.as_str()).unwrap_or("");
+                if !site.eq_ignore_ascii_case("YouTube") {
+                    continue;
+                }
+                let key = v.get("key").and_then(|x| x.as_str()).unwrap_or("").trim();
+                if key.is_empty() {
+                    continue;
+                }
+                let vtype = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                if vtype != "Trailer" && vtype != "Teaser" {
+                    continue;
+                }
+                let name = v
+                    .get("name")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("Trailer")
+                    .to_string();
+                let rank = if vtype == "Trailer" && name.to_ascii_lowercase().contains("official") {
+                    0
+                } else if vtype == "Trailer" {
+                    1
+                } else {
+                    2
+                };
+                let url = v
+                    .get("url")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={key}"));
+                if best.as_ref().map(|b| rank < b.0).unwrap_or(true) {
+                    best = Some((rank, name, key.to_string(), url));
+                }
+            }
+
+            let (_, trailer_name, youtube_key, youtube_url) = best?;
+            let title = d
+                .get("title")
+                .and_then(|x| x.as_str())
+                .unwrap_or(&fallback_title)
+                .to_string();
+            Some(CinemaTrailerItem {
+                title,
+                year: fallback_year,
+                trailer_name,
+                youtube_key,
+                youtube_url,
+            })
+        }));
+    }
+
+    let mut trailers = Vec::new();
+    for h in handles {
+        if let Ok(Some(item)) = h.await {
+            trailers.push(item);
+        }
+    }
+    Ok(trailers)
+}
+
 pub async fn create_request(
     client: &Client,
     cfg: &ServerConfig,
