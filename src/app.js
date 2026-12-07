@@ -107,6 +107,7 @@ const state = {
     featureItemId: null,
     featureTitle: "",
     featureMeta: null,
+    forceFromStart: false,
     savedFeatureItem: null,
     queue: [],
     index: 0,
@@ -955,26 +956,50 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
 
   attachResilientImage(body.querySelector(".fs-detail-poster img"), title);
 
-  // Wire Action Buttons (Play Now / MPV / Request HD / Request 4K / Watch Trailer)
+  // Wire Action Buttons (Resume / Start from Beginning / Play Now / MPV / Request / Watch Trailer)
   const ctaContainer = body.querySelector('[data-role="detail-ctas"]');
   if (finalJfId) {
+    const resumeSec = (jfDetail?.item?.playbackPositionTicks || item.playbackPositionTicks || 0) / 10_000_000;
+    const totalSec = (runtimeMin || 0) * 60;
+    const hasResume = resumeSec > 15 && (totalSec === 0 || resumeSec < totalSec - 30);
+
+    const basePlayHint = {
+      mediaType,
+      title,
+      year: year ? Number(year) : undefined,
+      tmdbId: discoveredTmdb,
+      posterUrl,
+      rating,
+      overview,
+      runtimeMinutes: runtimeMin,
+      resumeSeconds: resumeSec,
+    };
+
     const btnPlay = document.createElement("button");
     btnPlay.type = "button";
     btnPlay.className = "ui-btn is-accent";
-    btnPlay.textContent = "▶ Play Now";
+    btnPlay.textContent = hasResume ? `▶ Resume (${fmtTime(resumeSec)})` : "▶ Play Now";
     btnPlay.addEventListener("click", () =>
       playJellyfinItem(finalJfId, {
-        mediaType,
-        title,
-        year: year ? Number(year) : undefined,
-        tmdbId: discoveredTmdb,
-        posterUrl,
-        rating,
-        overview,
-        runtimeMinutes: runtimeMin,
+        ...basePlayHint,
+        forceFromStart: !hasResume ? true : false,
       })
     );
     ctaContainer.appendChild(btnPlay);
+
+    if (hasResume) {
+      const btnFromStart = document.createElement("button");
+      btnFromStart.type = "button";
+      btnFromStart.className = "ui-btn";
+      btnFromStart.textContent = "↺ Start from Beginning";
+      btnFromStart.addEventListener("click", () =>
+        playJellyfinItem(finalJfId, {
+          ...basePlayHint,
+          forceFromStart: true,
+        })
+      );
+      ctaContainer.appendChild(btnFromStart);
+    }
 
     const btnMpv = document.createElement("button");
     btnMpv.type = "button";
@@ -1299,6 +1324,7 @@ function renderDockQueues() {
           title: item.title,
           year: item.year,
           tmdbId: item.tmdbId,
+          resumeSeconds: (item.playbackPositionTicks || 0) / 10_000_000,
         })
       );
       frag.appendChild(btn);
@@ -1401,22 +1427,44 @@ function selectInspectorItem(item) {
   const actions = body.querySelector('[data-role="inspector-actions"]');
 
   if (jfId) {
+    const resumeSec = (item.playbackPositionTicks || 0) / 10_000_000;
+    const hasResume = resumeSec > 15 || (item.playedPercentage > 1 && item.playedPercentage < 96);
+    const baseHint = {
+      mediaType: item.mediaType,
+      title: item.title,
+      year: item.year ? Number(item.year) : undefined,
+      tmdbId: item.tmdbId,
+      posterUrl: item.posterUrl,
+      rating: item.rating,
+      overview: item.overview,
+      resumeSeconds: resumeSec,
+    };
+
     const btnPlay = document.createElement("button");
     btnPlay.type = "button";
     btnPlay.className = "ui-btn is-accent";
-    btnPlay.textContent = "Play Now";
+    btnPlay.textContent = hasResume ? "▶ Resume" : "Play Now";
     btnPlay.addEventListener("click", () =>
       playJellyfinItem(jfId, {
-        mediaType: item.mediaType,
-        title: item.title,
-        year: item.year ? Number(item.year) : undefined,
-        tmdbId: item.tmdbId,
-        posterUrl: item.posterUrl,
-        rating: item.rating,
-        overview: item.overview,
+        ...baseHint,
+        forceFromStart: !hasResume ? true : false,
       })
     );
     actions.appendChild(btnPlay);
+
+    if (hasResume) {
+      const btnRestart = document.createElement("button");
+      btnRestart.type = "button";
+      btnRestart.className = "ui-btn";
+      btnRestart.textContent = "From Start";
+      btnRestart.addEventListener("click", () =>
+        playJellyfinItem(jfId, {
+          ...baseHint,
+          forceFromStart: true,
+        })
+      );
+      actions.appendChild(btnRestart);
+    }
 
     const btnMpv = document.createElement("button");
     btnMpv.type = "button";
@@ -2323,18 +2371,31 @@ async function reloadCurrentStream(seekSeconds, shouldPlay) {
 // ============================================================================
 // Cinema Pre-Show Prompt & Continuous Era-Matched Trailer Engine
 // ============================================================================
-function promptCinemaPreShow(movieTitle, movieYear) {
+function promptCinemaPreShow(movieTitle, movieYear, resumeSeconds = 0, defaultFromStart = false) {
   return new Promise((resolve) => {
     const backdrop = document.createElement("div");
     backdrop.className = "ui-modal-backdrop";
     const eraLabel = movieYear ? `${movieYear}` : "Era";
+    const hasResume = resumeSeconds > 15;
+    let startFromZero = Boolean(defaultFromStart);
+
+    const resumeChoiceHtml = hasResume
+      ? `
+        <div class="ui-seg-group" data-role="start-pos-seg" style="align-self: flex-start; margin-top: 2px;">
+          <button type="button" class="ui-seg-btn${!startFromZero ? " active" : ""}" data-pos="resume">Resume (${esc(fmtTime(resumeSeconds))})</button>
+          <button type="button" class="ui-seg-btn${startFromZero ? " active" : ""}" data-pos="start">Start from Beginning</button>
+        </div>
+      `
+      : "";
+
     backdrop.innerHTML = `
       <div class="fs-preshow-modal-card" role="dialog" aria-modal="true" aria-label="Cinema Pre-Show">
         <span class="fs-preshow-kicker">CINEMA PRE-SHOW${movieYear ? ` · ${esc(movieYear)}` : ""}</span>
         <h3 class="ui-card-title" style="font-size: 15px;">Watch Trailers Before ${esc(movieTitle)}?</h3>
         <div class="ui-row-desc" style="line-height: 1.5;">
-          Play random theatrical movie trailers from ${esc(eraLabel)} back-to-back until you press <strong>Start Movie</strong>.
+          Play random theatrical movie trailers from ${esc(eraLabel)} back-to-back before the feature presentation.
         </div>
+        ${resumeChoiceHtml}
         <div class="fs-preshow-modal-actions">
           <button type="button" class="ui-btn" data-role="skip-movie">Start Movie</button>
           <button type="button" class="ui-btn is-accent" data-role="play-trailers">Watch Trailers</button>
@@ -2342,13 +2403,23 @@ function promptCinemaPreShow(movieTitle, movieYear) {
       </div>
     `;
 
+    backdrop.querySelectorAll('[data-role="start-pos-seg"] .ui-seg-btn').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        backdrop
+          .querySelectorAll('[data-role="start-pos-seg"] .ui-seg-btn')
+          .forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        startFromZero = btn.dataset.pos === "start";
+      });
+    });
+
     let settled = false;
     const finish = (choice) => {
       if (settled) return;
       settled = true;
       document.removeEventListener("keydown", onKey);
       backdrop.remove();
-      resolve(choice);
+      resolve({ choice, forceFromStart: startFromZero });
     };
     const onKey = (e) => {
       if (e.key === "Escape") finish("cancel");
@@ -2363,6 +2434,48 @@ function promptCinemaPreShow(movieTitle, movieYear) {
     document.addEventListener("keydown", onKey);
     document.body.appendChild(backdrop);
     backdrop.querySelector('[data-role="play-trailers"]').focus();
+  });
+}
+
+function promptResumeOrStartFromBeginning(movieTitle, resumeSeconds) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "ui-modal-backdrop";
+    backdrop.innerHTML = `
+      <div class="fs-preshow-modal-card" role="dialog" aria-modal="true" aria-label="Resume Playback">
+        <span class="fs-preshow-kicker">CONTINUE WATCHING</span>
+        <h3 class="ui-card-title" style="font-size: 15px;">${esc(movieTitle)}</h3>
+        <div class="ui-row-desc" style="line-height: 1.5;">
+          Would you like to pick up where you left off at <strong>${esc(fmtTime(resumeSeconds))}</strong> or start over from the beginning?
+        </div>
+        <div class="fs-preshow-modal-actions">
+          <button type="button" class="ui-btn" data-role="from-start">Start from Beginning</button>
+          <button type="button" class="ui-btn is-accent" data-role="resume-now">Resume (${esc(fmtTime(resumeSeconds))})</button>
+        </div>
+      </div>
+    `;
+
+    let settled = false;
+    const finish = (mode) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      resolve(mode);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") finish("cancel");
+    };
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) finish("cancel");
+    });
+    backdrop.querySelector('[data-role="from-start"]').addEventListener("click", () => finish("start"));
+    backdrop.querySelector('[data-role="resume-now"]').addEventListener("click", () => finish("resume"));
+
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(backdrop);
+    backdrop.querySelector('[data-role="resume-now"]').focus();
   });
 }
 
@@ -2632,6 +2745,7 @@ function runFeaturePresentationBumper(featureMeta) {
 
 async function transitionFromPreshowToFeature() {
   const targetId = state.preshow.featureItemId;
+  const forceFromStart = Boolean(state.preshow.forceFromStart);
   const featureMeta = state.preshow.featureMeta || {
     title: state.preshow.featureTitle,
   };
@@ -2661,7 +2775,7 @@ async function transitionFromPreshowToFeature() {
   if (state.config?.ui?.featureBumper !== false) {
     await runFeaturePresentationBumper(featureMeta);
   }
-  await playJellyfinItem(targetId, { skipPreShow: true });
+  await playJellyfinItem(targetId, { skipPreShow: true, forceFromStart });
 }
 
 async function loadCurrentPreshowTrailer() {
@@ -2757,7 +2871,17 @@ function advancePreshowTrailer(markCurrentFailed = false) {
   loadCurrentPreshowTrailer();
 }
 
-async function startCinemaPreShow({ itemId, title, year, tmdbId, posterUrl, rating, overview, runtimeMinutes }) {
+async function startCinemaPreShow({
+  itemId,
+  title,
+  year,
+  tmdbId,
+  posterUrl,
+  rating,
+  overview,
+  runtimeMinutes,
+  forceFromStart = false,
+}) {
   if (state.nowPlaying && !state.nowPlaying.isTrailer) {
     reportProgress("stop");
     await destroyHlsAndSession();
@@ -2773,6 +2897,7 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId, posterUrl, rati
   state.singleTrailerActive = false;
   state.preshow.featureItemId = itemId;
   state.preshow.featureTitle = title || "Feature Movie";
+  state.preshow.forceFromStart = Boolean(forceFromStart);
   state.preshow.featureMeta = {
     title: title || "Feature Movie",
     year: year || "",
@@ -2848,8 +2973,10 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId, posterUrl, rati
 
 async function playJellyfinItem(itemId, metaHint = null) {
   try {
-    // Check if Watch Trailers (Cinema Pre-Show) is enabled for Movies
-    if (state.config?.ui?.watchTrailers && !metaHint?.skipPreShow) {
+    let forceFromStart = metaHint?.forceFromStart;
+
+    // Resolve item metadata when Watch Trailers is enabled OR when user hasn't explicitly chosen Resume vs Start
+    if ((state.config?.ui?.watchTrailers && !metaHint?.skipPreShow) || forceFromStart === undefined) {
       let mediaType = metaHint?.mediaType;
       let title = metaHint?.title;
       let year = metaHint?.year;
@@ -2858,38 +2985,50 @@ async function playJellyfinItem(itemId, metaHint = null) {
       let rating = metaHint?.rating;
       let overview = metaHint?.overview;
       let runtimeMinutes = metaHint?.runtimeMinutes;
+      let resumeSeconds = metaHint?.resumeSeconds;
 
-      if (!mediaType || !title || !posterUrl) {
-        const known =
-          state.library.find((x) => x.id === itemId) ||
-          state.continueWatching.find((x) => x.id === itemId);
-        if (known) {
-          mediaType = mediaType || known.mediaType;
-          title = title || known.title;
-          year = year || known.year;
-          tmdbId = tmdbId || known.tmdbId;
-          posterUrl = posterUrl || known.posterUrl;
-          rating = rating ?? known.rating;
-          overview = overview || known.overview;
-        } else if (!mediaType || !title) {
-          try {
-            const det = await invoke("jellyfin_item_detail", { itemId });
-            mediaType = det.item.mediaType;
-            title = det.item.title;
-            year = det.item.year;
-            tmdbId = det.item.tmdbId;
-            posterUrl = det.item.posterUrl;
-            rating = det.item.rating;
-            overview = det.item.overview;
-            runtimeMinutes = det.runtimeMinutes;
-          } catch (_) {}
+      const known =
+        state.library.find((x) => x.id === itemId) ||
+        state.continueWatching.find((x) => x.id === itemId);
+      if (known) {
+        mediaType = mediaType || known.mediaType;
+        title = title || known.title;
+        year = year || known.year;
+        tmdbId = tmdbId || known.tmdbId;
+        posterUrl = posterUrl || known.posterUrl;
+        rating = rating ?? known.rating;
+        overview = overview || known.overview;
+        if (resumeSeconds === undefined) {
+          resumeSeconds = (known.playbackPositionTicks || 0) / 10_000_000;
         }
       }
+      if (!mediaType || !title || resumeSeconds === undefined) {
+        try {
+          const det = await invoke("jellyfin_item_detail", { itemId });
+          mediaType = mediaType || det.item.mediaType;
+          title = title || det.item.title;
+          year = year || det.item.year;
+          tmdbId = tmdbId || det.item.tmdbId;
+          posterUrl = posterUrl || det.item.posterUrl;
+          rating = rating ?? det.item.rating;
+          overview = overview || det.item.overview;
+          runtimeMinutes = runtimeMinutes || det.runtimeMinutes;
+          if (resumeSeconds === undefined) {
+            resumeSeconds = (det.item.playbackPositionTicks || 0) / 10_000_000;
+          }
+        } catch (_) {}
+      }
 
-      if (mediaType === "movie") {
-        const choice = await promptCinemaPreShow(title || "Movie", year);
-        if (choice === "cancel") return;
-        if (choice === "trailers") {
+      if (state.config?.ui?.watchTrailers && !metaHint?.skipPreShow && mediaType === "movie") {
+        const res = await promptCinemaPreShow(
+          title || "Movie",
+          year,
+          resumeSeconds || 0,
+          Boolean(forceFromStart)
+        );
+        if (res.choice === "cancel") return;
+        forceFromStart = res.forceFromStart;
+        if (res.choice === "trailers") {
           await startCinemaPreShow({
             itemId,
             title: title || "Movie",
@@ -2899,9 +3038,14 @@ async function playJellyfinItem(itemId, metaHint = null) {
             rating,
             overview,
             runtimeMinutes,
+            forceFromStart,
           });
           return;
         }
+      } else if (forceFromStart === undefined && (resumeSeconds || 0) > 15) {
+        const pick = await promptResumeOrStartFromBeginning(title || "Media", resumeSeconds);
+        if (pick === "cancel") return;
+        forceFromStart = pick === "start";
       }
     }
 
@@ -2958,7 +3102,9 @@ async function playJellyfinItem(itemId, metaHint = null) {
     revealPlayerControls();
 
     const startAt =
-      info.resumeSeconds > 10 && info.resumeSeconds < (info.runtimeSeconds || Infinity) - 30
+      !forceFromStart &&
+      info.resumeSeconds > 10 &&
+      info.resumeSeconds < (info.runtimeSeconds || Infinity) - 30
         ? info.resumeSeconds
         : 0;
 
@@ -3309,6 +3455,19 @@ async function boot() {
   document.getElementById("btnCenterFwd").addEventListener("click", (e) => {
     e.stopPropagation();
     skipBy(30);
+  });
+  document.getElementById("btnRestartBeginning").addEventListener("click", () => {
+    if (!state.nowPlaying || state.nowPlaying.isTrailer) return;
+    videoEl.currentTime = 0;
+    if (state.iceCream.armed) {
+      state.iceCream.triggered = false;
+      state.iceCream.startedBeforeTarget = true;
+      computeAndRenderTimelineNotches();
+    }
+    updateTimelineUI();
+    videoEl.play().catch(() => {});
+    reportProgress("progress");
+    showToast("Restarted from beginning", "ok");
   });
   document.getElementById("btnSkipBack").addEventListener("click", () => skipBy(-10));
   document.getElementById("btnSkipFwd").addEventListener("click", () => skipBy(30));
