@@ -96,16 +96,17 @@ const state = {
   controlsHideTimer: null,
   lastVolumeBeforeMute: 1,
 
-  // Cinema Pre-Show era trailers state
+  // Cinema Pre-Show & Native 1080p Trailer state
+  companionAudioActive: false,
+  singleTrailerActive: false,
   preshow: {
     active: false,
     token: 0,
+    playGen: 0,
     featureItemId: null,
     featureTitle: "",
     queue: [],
     index: 0,
-    ytPingTimer: null,
-    hudWakeTimer: null,
     failedKeys: new Set(),
   },
 };
@@ -637,62 +638,71 @@ async function togglePin() {
 }
 
 // ============================================================================
-// Trailer Modal (Mounted strictly on document.body per AI_CONTRACT Rule 5)
+// Native 1080p Detail Trailer Playback (Zero YouTube IFrame!)
 // ============================================================================
-function openTrailerModal(trailer, title) {
+const trailerStreamCache = new Map();
+
+function resolveTrailerStreamCached(youtubeKey) {
+  if (!youtubeKey) return Promise.reject(new Error("Missing trailer key"));
+  if (trailerStreamCache.has(youtubeKey)) {
+    return trailerStreamCache.get(youtubeKey);
+  }
+  const p = invoke("resolve_cinema_trailer", { youtubeKey }).catch((err) => {
+    trailerStreamCache.delete(youtubeKey);
+    throw err;
+  });
+  trailerStreamCache.set(youtubeKey, p);
+  return p;
+}
+
+async function openTrailerModal(trailer, title) {
   const ytKey = trailer.key || extractYouTubeKey(trailer.url);
   const watchUrl = trailer.url || (ytKey ? `https://www.youtube.com/watch?v=${ytKey}` : "");
   if (!ytKey && !watchUrl) return;
-
   if (!ytKey) {
     invoke("open_external_url", { url: watchUrl }).catch((e) => showToast(String(e), "danger"));
     return;
   }
 
-  const backdrop = document.createElement("div");
-  backdrop.className = "ui-modal-backdrop";
-  backdrop.innerHTML = `
-    <div class="fs-trailer-modal-card" role="dialog" aria-modal="true" aria-label="${esc(title)} Trailer">
-      <div class="ui-card-head" style="margin-bottom: 0;">
-        <div class="ui-card-title-group">
-          <h3 class="ui-card-title">${esc(trailer.name || `${title} — Trailer`)}</h3>
-          <span class="ui-subtag">YOUTUBE TRAILER</span>
-        </div>
-        <div class="fs-toolbar">
-          <button type="button" class="ui-btn ui-btn--sm" data-role="open-ext">Open in Browser</button>
-          <button type="button" class="ui-btn ui-btn--sm" data-role="close-modal">Close</button>
-        </div>
-      </div>
-      <div class="fs-trailer-frame-wrap">
-        <iframe
-          src="https://www.youtube.com/embed/${encodeURIComponent(ytKey)}?autoplay=1&rel=0&modestbranding=1&playsinline=1"
-          allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-          allowfullscreen
-          referrerpolicy="origin"
-        ></iframe>
-      </div>
-    </div>
-  `;
+  stopCinemaPreShow();
+  if (state.nowPlaying && !state.singleTrailerActive) {
+    reportProgress("stop");
+    await destroyHlsAndSession();
+  }
 
-  const dismiss = () => {
-    document.removeEventListener("keydown", onEsc);
-    backdrop.remove();
-  };
-  const onEsc = (e) => {
-    if (e.key === "Escape") dismiss();
-  };
+  const gen = ++state.preshow.playGen;
+  state.singleTrailerActive = true;
+  playerStage.classList.add("is-single-trailer-mode");
+  playerStage.classList.remove("is-preshow-mode");
+  playerEmpty.hidden = true;
 
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) dismiss();
-  });
-  backdrop.querySelector('[data-role="close-modal"]').addEventListener("click", dismiss);
-  backdrop.querySelector('[data-role="open-ext"]').addEventListener("click", () => {
-    invoke("open_external_url", { url: watchUrl }).catch((err) => showToast(String(err), "danger"));
-    dismiss();
-  });
+  const loadingEl = document.getElementById("preshowLoading");
+  document.getElementById("preshowKicker").textContent = "OFFICIAL TRAILER · 1080P HD";
+  document.getElementById("preshowLoadingTitle").textContent = title;
+  document.getElementById("preshowLoadingDesc").textContent = "Loading 1080p HD trailer stream…";
+  loadingEl.hidden = false;
 
-  document.addEventListener("keydown", onEsc);
-  document.body.appendChild(backdrop);
+  if (state.windowMode === "full") {
+    selectView("player", { preserveHistory: true });
+  }
+
+  try {
+    const stream = await resolveTrailerStreamCached(ytKey);
+    if (!state.singleTrailerActive || gen !== state.preshow.playGen) return;
+    loadingEl.hidden = true;
+    await mountNative1080pTrailerStream(stream, {
+      title: trailer.name || `${title} — Trailer`,
+      subtitle: `${title} · ${stream.qualityLabel || "1080p HD"}`,
+      gen,
+    });
+  } catch (err) {
+    if (gen !== state.preshow.playGen) return;
+    loadingEl.hidden = true;
+    state.singleTrailerActive = false;
+    playerStage.classList.remove("is-single-trailer-mode");
+    showToast("Opening trailer in browser…", "warn");
+    invoke("open_external_url", { url: watchUrl }).catch(() => {});
+  }
 }
 
 // ============================================================================
@@ -1621,6 +1631,9 @@ function setupInfiniteScrollSentinels() {
 // Cinema HLS + Direct Video Player Engine (Quality, Audio, CC, Scrubber)
 // ============================================================================
 const videoEl = document.getElementById("videoEl");
+const trailerAudioEl = document.getElementById("trailerAudioEl");
+const preloadVideoEl = document.getElementById("preloadVideoEl");
+const preloadAudioEl = document.getElementById("preloadAudioEl");
 const playerStage = document.getElementById("playerStage");
 const playerEmpty = document.getElementById("playerEmpty");
 const timelineBar = document.getElementById("timelineBar");
@@ -1676,6 +1689,10 @@ function updatePlayPauseUI() {
 
 function updateVolumeUI() {
   const muted = videoEl.muted || videoEl.volume === 0;
+  if (trailerAudioEl) {
+    trailerAudioEl.muted = videoEl.muted;
+    trailerAudioEl.volume = videoEl.volume;
+  }
   document.getElementById("volIconOn").hidden = muted;
   document.getElementById("volIconMute").hidden = !muted;
   const slider = document.getElementById("volumeSlider");
@@ -1736,8 +1753,9 @@ async function destroyHlsAndSession() {
 }
 
 function reportProgress(eventType) {
+  if (state.preshow.active || state.singleTrailerActive) return;
   const np = state.nowPlaying;
-  if (!np) return;
+  if (!np || !np.itemId) return;
   const now = Date.now();
   if (eventType === "progress" && now - state.lastProgressSentAt < 15000) return;
   state.lastProgressSentAt = now;
@@ -2055,38 +2073,151 @@ function shuffleArrayInPlace(arr) {
   return arr;
 }
 
+function stopCompanionAndPreloadMedia() {
+  state.companionAudioActive = false;
+  if (trailerAudioEl) {
+    trailerAudioEl.pause();
+    trailerAudioEl.removeAttribute("src");
+    trailerAudioEl.load();
+  }
+  if (preloadVideoEl) {
+    preloadVideoEl.pause();
+    preloadVideoEl.removeAttribute("src");
+    preloadVideoEl.load();
+  }
+  if (preloadAudioEl) {
+    preloadAudioEl.pause();
+    preloadAudioEl.removeAttribute("src");
+    preloadAudioEl.load();
+  }
+}
+
 function stopCinemaPreShow() {
   state.preshow.active = false;
+  state.singleTrailerActive = false;
   state.preshow.token++;
-  clearInterval(state.preshow.ytPingTimer);
-  clearTimeout(state.preshow.hudWakeTimer);
-  state.preshow.ytPingTimer = null;
-  const host = document.getElementById("preshowFrameHost");
-  if (host) host.innerHTML = "";
-  const stage = document.getElementById("preshowStage");
-  if (stage) stage.hidden = true;
+  state.preshow.playGen++;
+  stopCompanionAndPreloadMedia();
+  playerStage.classList.remove("is-preshow-mode", "is-single-trailer-mode");
+  const loadingEl = document.getElementById("preshowLoading");
+  if (loadingEl) loadingEl.hidden = true;
 }
 
-function wakePreshowHud() {
-  const stage = document.getElementById("preshowStage");
-  if (!stage || stage.hidden) return;
-  stage.classList.add("is-hud-awake");
-  clearTimeout(state.preshow.hudWakeTimer);
-  state.preshow.hudWakeTimer = setTimeout(() => {
-    stage.classList.remove("is-hud-awake");
-  }, 2800);
+async function mountNative1080pTrailerStream(stream, { title, subtitle, gen }) {
+  await destroyHlsAndSession();
+  videoEl.pause();
+  if (trailerAudioEl) {
+    trailerAudioEl.pause();
+    trailerAudioEl.removeAttribute("src");
+    trailerAudioEl.load();
+  }
+
+  state.nowPlaying = {
+    itemId: "",
+    mediaSourceId: "",
+    playSessionId: "",
+    title,
+    subtitle,
+    runtimeSeconds: 0,
+    isTrailer: true,
+  };
+
+  document.getElementById("playerTitle").textContent = title;
+  document.getElementById("playerSubtitle").textContent = subtitle;
+  playerEmpty.hidden = true;
+  playerStage.classList.add("has-media");
+  revealPlayerControls();
+
+  state.companionAudioActive = Boolean(stream.audioUrl);
+  videoEl.poster = "";
+  videoEl.playbackRate = 1;
+  videoEl.src = stream.videoUrl;
+
+  if (state.companionAudioActive && trailerAudioEl) {
+    trailerAudioEl.src = stream.audioUrl;
+    trailerAudioEl.volume = videoEl.volume;
+    trailerAudioEl.muted = videoEl.muted;
+    trailerAudioEl.playbackRate = 1;
+
+    // Wait for both 1080p video and AAC audio streams to buffer initial frames so they start in lockstep
+    await Promise.all([
+      new Promise((res) => {
+        if (videoEl.readyState >= 3) return res();
+        const done = () => res();
+        videoEl.addEventListener("canplay", done, { once: true });
+        videoEl.addEventListener("error", done, { once: true });
+        setTimeout(done, 3500);
+      }),
+      new Promise((res) => {
+        if (trailerAudioEl.readyState >= 3) return res();
+        const done = () => res();
+        trailerAudioEl.addEventListener("canplay", done, { once: true });
+        trailerAudioEl.addEventListener("error", done, { once: true });
+        setTimeout(done, 3500);
+      }),
+    ]);
+
+    if (gen !== state.preshow.playGen) return;
+    trailerAudioEl.currentTime = videoEl.currentTime || 0;
+    await Promise.allSettled([videoEl.play(), trailerAudioEl.play()]);
+    updatePlayPauseUI();
+  } else {
+    videoEl.addEventListener(
+      "loadedmetadata",
+      () => {
+        if (gen !== state.preshow.playGen) return;
+        videoEl.play().then(updatePlayPauseUI).catch(updatePlayPauseUI);
+      },
+      { once: true }
+    );
+  }
 }
 
-function loadCurrentPreshowTrailer() {
+function preloadUpcomingPreshowTrailers() {
+  const ps = state.preshow;
+  if (!ps.active || ps.queue.length <= 1) return;
+
+  // Find next valid trailer in queue and pre-resolve + pre-buffer its 1080p bytes in hidden <video>/<audio>
+  let nextIdx = (ps.index + 1) % ps.queue.length;
+  let checked = 0;
+  while (ps.failedKeys.has(ps.queue[nextIdx]?.youtubeKey) && checked < ps.queue.length) {
+    nextIdx = (nextIdx + 1) % ps.queue.length;
+    checked++;
+  }
+  const nextItem = ps.queue[nextIdx];
+  if (!nextItem || ps.failedKeys.has(nextItem.youtubeKey)) return;
+
+  resolveTrailerStreamCached(nextItem.youtubeKey)
+    .then((stream) => {
+      if (!ps.active) return;
+      if (preloadVideoEl && preloadVideoEl.src !== stream.videoUrl) {
+        preloadVideoEl.src = stream.videoUrl;
+        preloadVideoEl.load();
+      }
+      if (stream.audioUrl && preloadAudioEl && preloadAudioEl.src !== stream.audioUrl) {
+        preloadAudioEl.src = stream.audioUrl;
+        preloadAudioEl.load();
+      }
+    })
+    .catch(() => {});
+
+  // Also pre-warm the URL resolver cache for index + 2 so rapid Next clicks never wait
+  const afterIdx = (nextIdx + 1) % ps.queue.length;
+  const afterItem = ps.queue[afterIdx];
+  if (afterItem && !ps.failedKeys.has(afterItem.youtubeKey)) {
+    resolveTrailerStreamCached(afterItem.youtubeKey).catch(() => {});
+  }
+}
+
+async function loadCurrentPreshowTrailer() {
   const ps = state.preshow;
   if (!ps.active || ps.queue.length === 0) return;
 
-  // Filter out any clips whose studio blocked YouTube embedding
   const playable = ps.queue.filter((t) => !ps.failedKeys.has(t.youtubeKey));
   if (playable.length === 0) {
     const targetId = ps.featureItemId;
     stopCinemaPreShow();
-    showToast("Trailers unavailable for embed — starting feature film", "warn");
+    showToast("Starting feature presentation…", "ok");
     if (targetId) playJellyfinItem(targetId, { skipPreShow: true });
     return;
   }
@@ -2095,48 +2226,42 @@ function loadCurrentPreshowTrailer() {
     shuffleArrayInPlace(ps.queue);
     ps.index = 0;
   }
-  let current = ps.queue[ps.index];
-  while (ps.failedKeys.has(current.youtubeKey)) {
+  while (ps.failedKeys.has(ps.queue[ps.index]?.youtubeKey)) {
     ps.index = (ps.index + 1) % ps.queue.length;
-    current = ps.queue[ps.index];
   }
 
-  document.getElementById("preshowLoading").hidden = true;
-  document.getElementById("preshowTrailerTitle").textContent = `${current.title} (${current.year})`;
-  wakePreshowHud();
+  const current = ps.queue[ps.index];
+  const gen = ++ps.playGen;
+  const loadingEl = document.getElementById("preshowLoading");
 
-  const host = document.getElementById("preshowFrameHost");
-  host.innerHTML = "";
-  const iframe = document.createElement("iframe");
-  iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(
-    current.youtubeKey
-  )}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1&enablejsapi=1`;
-  iframe.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
-  iframe.allowFullscreen = true;
-  iframe.referrerPolicy = "origin";
-  host.appendChild(iframe);
+  // Only show loading curtain if this trailer wasn't pre-resolved yet
+  const alreadyCached = trailerStreamCache.has(current.youtubeKey);
+  if (!alreadyCached) {
+    document.getElementById("preshowKicker").textContent = "CINEMA PRE-SHOW · 1080P HD";
+    document.getElementById("preshowLoadingTitle").textContent = `${current.title} (${current.year})`;
+    document.getElementById("preshowLoadingDesc").textContent = `Up Next: ${ps.featureTitle}`;
+    loadingEl.hidden = false;
+  }
 
-  // Handshake with YouTube IFrame postMessage API so we receive ended (0) & error events
-  clearInterval(ps.ytPingTimer);
-  const sendYtHandshake = () => {
-    if (!ps.active || !iframe.contentWindow) return;
-    try {
-      iframe.contentWindow.postMessage(
-        JSON.stringify({ event: "listening", id: 1, channel: "widget" }),
-        "*"
-      );
-      iframe.contentWindow.postMessage(
-        JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: 1, channel: "widget" }),
-        "*"
-      );
-      iframe.contentWindow.postMessage(
-        JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: 1, channel: "widget" }),
-        "*"
-      );
-    } catch (_) {}
-  };
-  iframe.addEventListener("load", sendYtHandshake);
-  ps.ytPingTimer = setInterval(sendYtHandshake, 1000);
+  try {
+    const stream = await resolveTrailerStreamCached(current.youtubeKey);
+    if (!ps.active || gen !== ps.playGen) return;
+    loadingEl.hidden = true;
+
+    await mountNative1080pTrailerStream(stream, {
+      title: `${current.title} (${current.year})`,
+      subtitle: `CINEMA PRE-SHOW · 1080P HD · UP NEXT: ${ps.featureTitle.toUpperCase()}`,
+      gen,
+    });
+
+    // Immediately kick off background 1080p preloading of the NEXT trailer!
+    preloadUpcomingPreshowTrailers();
+  } catch (_) {
+    if (!ps.active || gen !== ps.playGen) return;
+    ps.failedKeys.add(current.youtubeKey);
+    ps.index++;
+    loadCurrentPreshowTrailer();
+  }
 }
 
 function advancePreshowTrailer(markCurrentFailed = false) {
@@ -2150,10 +2275,11 @@ function advancePreshowTrailer(markCurrentFailed = false) {
 }
 
 async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
-  if (state.nowPlaying) {
+  if (state.nowPlaying && !state.nowPlaying.isTrailer) {
     reportProgress("stop");
     await destroyHlsAndSession();
   }
+  stopCompanionAndPreloadMedia();
   videoEl.pause();
   videoEl.removeAttribute("src");
   videoEl.load();
@@ -2161,6 +2287,7 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
 
   const token = ++state.preshow.token;
   state.preshow.active = true;
+  state.singleTrailerActive = false;
   state.preshow.featureItemId = itemId;
   state.preshow.featureTitle = title || "Feature Movie";
   state.preshow.queue = [];
@@ -2168,17 +2295,16 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
   state.preshow.failedKeys = new Set();
 
   playerEmpty.hidden = true;
-  playerStage.classList.remove("has-media");
-  const preshowStage = document.getElementById("preshowStage");
+  playerStage.classList.add("is-preshow-mode");
+  playerStage.classList.remove("is-single-trailer-mode", "has-media");
+
   const preshowLoading = document.getElementById("preshowLoading");
-  preshowStage.hidden = false;
-  preshowLoading.hidden = false;
+  document.getElementById("preshowKicker").textContent = "CINEMA PRE-SHOW · 1080P HD";
   document.getElementById("preshowLoadingTitle").textContent = "Dimming the lights…";
   document.getElementById("preshowLoadingDesc").textContent = year
-    ? `Curating ${year} theatrical previews before ${title}`
-    : `Curating theatrical previews before ${title}`;
-  document.getElementById("preshowUpNext").textContent = `Up Next: ${title}`;
-  document.getElementById("preshowTrailerTitle").textContent = "Loading Previews…";
+    ? `Curating ${year} 1080p theatrical previews before ${title}`
+    : `Curating 1080p theatrical previews before ${title}`;
+  preshowLoading.hidden = false;
 
   if (state.windowMode === "full") {
     selectView("player", { preserveHistory: true });
@@ -2201,7 +2327,7 @@ async function startCinemaPreShow({ itemId, title, year, tmdbId }) {
 
     state.preshow.queue = trailers;
     state.preshow.index = 0;
-    loadCurrentPreshowTrailer();
+    await loadCurrentPreshowTrailer();
   } catch (err) {
     if (!state.preshow.active || token !== state.preshow.token) return;
     stopCinemaPreShow();
@@ -2409,10 +2535,12 @@ async function boot() {
   document.getElementById("btnMin").addEventListener("click", () => invoke("minimize_window").catch(() => {}));
   document.getElementById("btnMax").addEventListener("click", () => invoke("toggle_maximize_window").catch(() => {}));
   document.getElementById("btnClose").addEventListener("click", () => {
+    stopCinemaPreShow();
     destroyHlsAndSession();
     invoke("close_window").catch(() => {});
   });
   document.getElementById("btnCompactClose").addEventListener("click", () => {
+    stopCinemaPreShow();
     destroyHlsAndSession();
     invoke("close_window").catch(() => {});
   });
@@ -2607,39 +2735,29 @@ async function boot() {
   document.getElementById("btnCompactMpv").addEventListener("click", openCurrentInMpv);
   document.getElementById("btnPlayerFullscreen").addEventListener("click", toggleFullscreen);
 
-  // Cinema Pre-Show controls & YouTube IFrame API event listener
-  document.getElementById("btnPreshowNext").addEventListener("click", () => advancePreshowTrailer(false));
-  document.getElementById("btnPreshowFullscreen").addEventListener("click", toggleFullscreen);
-  document.getElementById("btnPreshowStartMovie").addEventListener("click", () => {
+  // Native Cinema Pre-Show & Single Trailer controls
+  document.getElementById("btnPreshowNext").addEventListener("click", (e) => {
+    e.stopPropagation();
+    advancePreshowTrailer(false);
+  });
+  document.getElementById("btnPreshowStartMovie").addEventListener("click", (e) => {
+    e.stopPropagation();
     const targetId = state.preshow.featureItemId;
     stopCinemaPreShow();
     if (targetId) {
       playJellyfinItem(targetId, { skipPreShow: true });
     }
   });
-  document.getElementById("preshowStage").addEventListener("mousemove", wakePreshowHud);
-
-  window.addEventListener("message", (ev) => {
-    if (!state.preshow.active) return;
-    if (typeof ev.origin === "string" && !ev.origin.includes("youtube")) return;
-    if (typeof ev.data !== "string") return;
-    try {
-      const msg = JSON.parse(ev.data);
-      if (msg.event === "onStateChange" && msg.info === 0) {
-        // Current trailer finished -> automatically roll next random era trailer!
-        advancePreshowTrailer(false);
-      } else if (
-        msg.event === "infoDelivery" &&
-        msg.info &&
-        typeof msg.info.playerState === "number" &&
-        msg.info.playerState === 0
-      ) {
-        advancePreshowTrailer(false);
-      } else if (msg.event === "onError") {
-        // Studio disabled embed on this trailer -> skip seamlessly to the next trailer!
-        advancePreshowTrailer(true);
-      }
-    } catch (_) {}
+  document.getElementById("btnTrailerBackToDetail").addEventListener("click", (e) => {
+    e.stopPropagation();
+    stopCinemaPreShow();
+    videoEl.pause();
+    videoEl.removeAttribute("src");
+    videoEl.load();
+    state.nowPlaying = null;
+    playerStage.classList.remove("has-media");
+    playerEmpty.hidden = false;
+    selectView("detail", { preserveHistory: true });
   });
 
   let clickTimer = null;
@@ -2818,21 +2936,48 @@ async function boot() {
     }
   });
 
-  // Comprehensive video playback state listeners so Play <-> Pause SVG always stays in sync
-  for (const evName of ["play", "playing", "pause", "ended", "loadeddata"]) {
+  // Comprehensive video playback + companion 1080p trailer audio sync listeners
+  for (const evName of ["play", "playing", "pause", "waiting", "seeking", "seeked", "ended", "error", "loadeddata"]) {
     videoEl.addEventListener(evName, () => {
       updatePlayPauseUI();
+
+      // Keep companion M4A audio in frame-accurate lockstep during 1080p trailer streams
+      if (state.companionAudioActive && trailerAudioEl) {
+        if (evName === "play" || evName === "playing") {
+          if (Math.abs((trailerAudioEl.currentTime || 0) - (videoEl.currentTime || 0)) > 0.14) {
+            trailerAudioEl.currentTime = videoEl.currentTime || 0;
+          }
+          if (!videoEl.paused) trailerAudioEl.play().catch(() => {});
+        } else if (evName === "pause" || evName === "waiting" || evName === "ended") {
+          trailerAudioEl.pause();
+        } else if (evName === "seeking" || evName === "seeked") {
+          trailerAudioEl.currentTime = videoEl.currentTime || 0;
+        }
+      }
+
       if (evName === "play" || evName === "playing") {
         revealPlayerControls();
         reportProgress("progress");
       } else if (evName === "pause") {
         reportProgress("progress");
       } else if (evName === "ended") {
-        reportProgress("stop");
+        if (state.preshow.active) {
+          // Automatically roll the preloaded next 1080p trailer!
+          advancePreshowTrailer(false);
+        } else {
+          reportProgress("stop");
+        }
+      } else if (evName === "error" && state.preshow.active) {
+        advancePreshowTrailer(true);
       }
     });
   }
   videoEl.addEventListener("timeupdate", () => {
+    if (state.companionAudioActive && trailerAudioEl && !videoEl.paused && !trailerAudioEl.paused) {
+      if (Math.abs((videoEl.currentTime || 0) - (trailerAudioEl.currentTime || 0)) > 0.18) {
+        trailerAudioEl.currentTime = videoEl.currentTime || 0;
+      }
+    }
     updateTimelineUI();
     reportProgress("progress");
   });

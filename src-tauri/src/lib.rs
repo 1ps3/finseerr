@@ -3,6 +3,7 @@ mod desktop_window;
 mod jellyfin;
 mod player;
 mod seerr;
+mod trailers;
 
 use config::{
     load_config, normalize_base_url, save_config_atomic, AppConfig, ServerConfig, UiPrefs,
@@ -678,6 +679,15 @@ async fn get_cinema_trailers(
 }
 
 #[tauri::command]
+async fn resolve_cinema_trailer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    youtube_key: String,
+) -> Result<trailers::ResolvedTrailerStream, String> {
+    trailers::resolve_trailer_stream(&app, &state.http, &youtube_key).await
+}
+
+#[tauri::command]
 async fn seerr_request_media(
     state: State<'_, AppState>,
     media_type: String,
@@ -837,6 +847,7 @@ pub fn run() {
             seerr_requests,
             seerr_request_media,
             get_cinema_trailers,
+            resolve_cinema_trailer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FinSeerr");

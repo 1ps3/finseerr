@@ -190,6 +190,9 @@
           <section class="ui-card" id="playerCard">
             <div class="fs-player-stage is-paused is-controls-visible" id="playerStage" tabindex="0">
               <video id="videoEl" playsinline preload="auto"></video>
+              <audio id="trailerAudioEl" preload="auto"></audio>
+              <video id="preloadVideoEl" playsinline preload="auto" muted hidden></video>
+              <audio id="preloadAudioEl" preload="auto" muted hidden></audio>
 
               <!-- Empty State -->
               <div class="fs-player-empty" id="playerEmpty">
@@ -197,28 +200,11 @@
                 <div class="ui-row-desc">Select any movie or episode from Library, Discover, or Requests.</div>
               </div>
 
-              <!-- Cinema Pre-Show Era Trailer Stage -->
-              <div class="fs-preshow-stage" id="preshowStage" hidden>
-                <div class="fs-preshow-video-wrap" id="preshowFrameHost"></div>
-                <div class="fs-preshow-loading" id="preshowLoading">
-                  <span class="fs-preshow-kicker">CINEMA PRE-SHOW</span>
-                  <div class="ui-card-title" id="preshowLoadingTitle">Dimming the lights…</div>
-                  <div class="ui-row-desc" id="preshowLoadingDesc">Finding theatrical trailers from this era</div>
-                </div>
-                <div class="fs-preshow-hud-top">
-                  <div class="fs-preshow-meta">
-                    <div class="fs-preshow-badges">
-                      <span class="fs-preshow-pill">CINEMA PRE-SHOW</span>
-                      <span class="ui-pill" id="preshowUpNext">Up Next: Feature</span>
-                    </div>
-                    <div class="fs-video-title" id="preshowTrailerTitle">Loading Previews…</div>
-                  </div>
-                </div>
-                <div class="fs-preshow-hud-bottom">
-                  <button type="button" class="ui-btn" id="btnPreshowNext">Next Trailer</button>
-                  <button type="button" class="ui-btn" id="btnPreshowFullscreen">Fullscreen</button>
-                  <button type="button" class="ui-btn is-accent" id="btnPreshowStartMovie">▶ Start Movie</button>
-                </div>
+              <!-- Cinema Pre-Show Loading Curtain (shown only briefly while first 1080p stream resolves) -->
+              <div class="fs-preshow-loading" id="preshowLoading" hidden>
+                <span class="fs-preshow-kicker" id="preshowKicker">CINEMA PRE-SHOW · 1080P HD</span>
+                <div class="ui-card-title" id="preshowLoadingTitle">Dimming the lights…</div>
+                <div class="ui-row-desc" id="preshowLoadingDesc">Preparing 1080p theatrical previews</div>
               </div>
 
               <!-- Top In-Video Bar (Title + MPV / Mini Player / Compact Window Controls) -->
@@ -229,7 +215,13 @@
                 </div>
 
                 <div class="fs-video-top-actions">
-                  <button type="button" class="ui-btn ui-btn--sm fs-full-only" id="btnPlayerMpv">Open in MPV</button>
+                  <!-- Pre-Show Action Buttons (shown inside our own player top bar during Cinema Pre-Show!) -->
+                  <button type="button" class="ui-btn ui-btn--sm fs-preshow-only" id="btnPreshowNext">Next Trailer</button>
+                  <button type="button" class="ui-btn ui-btn--sm is-accent fs-preshow-only" id="btnPreshowStartMovie">▶ Start Movie</button>
+                  <!-- Single Detail Trailer Return Button -->
+                  <button type="button" class="ui-btn ui-btn--sm fs-single-trailer-only" id="btnTrailerBackToDetail">← Back to Details</button>
+                  <!-- Feature Movie MPV Button -->
+                  <button type="button" class="ui-btn ui-btn--sm fs-full-only fs-feature-only" id="btnPlayerMpv">Open in MPV</button>
                   <!-- Compact Mode Window Buttons -->
                   <button type="button" class="ui-win-btn fs-compact-only" id="btnCompactPin" title="Pin Always on Top" aria-label="Pin Always on Top" aria-pressed="false">
                     <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -339,7 +331,7 @@
 
                   <div class="fs-controls-group">
                     <!-- Closed Captions (CC) Button -->
-                    <button type="button" class="fs-icon-btn" id="btnCcMenu" title="Subtitles / Closed Captions (C)" aria-label="Subtitles and Closed Captions">
+                    <button type="button" class="fs-icon-btn fs-feature-only" id="btnCcMenu" title="Subtitles / Closed Captions (C)" aria-label="Subtitles and Closed Captions">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="2" y="5" width="20" height="14" rx="2.5" />
                         <path d="M10 10.5a2 2 0 0 0-3 1.5 2 2 0 0 0 3 1.5" />
@@ -348,7 +340,7 @@
                     </button>
 
                     <!-- Quality / Audio / Speed Settings Gear -->
-                    <button type="button" class="fs-icon-btn" id="btnGearMenu" title="Quality, Audio &amp; Playback Speed" aria-label="Playback Settings">
+                    <button type="button" class="fs-icon-btn fs-feature-only" id="btnGearMenu" title="Quality, Audio &amp; Playback Speed" aria-label="Playback Settings">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                         <circle cx="12" cy="12" r="3" />
                         <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />

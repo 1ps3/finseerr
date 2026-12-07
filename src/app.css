@@ -1440,8 +1440,26 @@ html.is-compact-mode body {
 }
 
 /* ============================================================================
-   8. Cinema Pre-Show Prompt Modal & Continuous Era Trailer Stage
+   8. Cinema Pre-Show Prompt Modal & Native 1080p Trailer Mode
    ============================================================================ */
+.fs-preshow-only,
+.fs-single-trailer-only {
+  display: none !important;
+}
+
+.fs-player-stage.is-preshow-mode .fs-preshow-only {
+  display: inline-flex !important;
+}
+
+.fs-player-stage.is-single-trailer-mode .fs-single-trailer-only {
+  display: inline-flex !important;
+}
+
+.fs-player-stage.is-preshow-mode .fs-feature-only,
+.fs-player-stage.is-single-trailer-mode .fs-feature-only {
+  display: none !important;
+}
+
 .fs-preshow-modal-card {
   width: min(420px, 90vw);
   padding: 18px;
@@ -1477,34 +1495,10 @@ html.is-compact-mode body {
   margin-top: 6px;
 }
 
-.fs-preshow-stage {
-  position: absolute;
-  inset: 0;
-  z-index: 15;
-  background: #000000;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  overflow: hidden;
-}
-
-.fs-preshow-video-wrap {
-  position: absolute;
-  inset: 0;
-  background: #000000;
-}
-
-.fs-preshow-video-wrap iframe {
-  width: 100%;
-  height: 100%;
-  border: 0;
-  display: block;
-}
-
 .fs-preshow-loading {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: 7;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1515,57 +1509,6 @@ html.is-compact-mode body {
   background: radial-gradient(circle at 50% 42%, rgba(245, 193, 86, 0.1), rgba(3, 4, 6, 0.96));
 }
 
-.fs-preshow-hud-top {
-  position: relative;
-  z-index: 4;
-  padding: 14px 16px 28px;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.4) 58%, rgba(0, 0, 0, 0) 100%);
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 200ms ease;
-}
-
-.fs-preshow-stage:hover .fs-preshow-hud-top,
-.fs-preshow-stage.is-hud-awake .fs-preshow-hud-top {
-  opacity: 1;
-}
-
-.fs-preshow-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.fs-preshow-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.fs-preshow-pill {
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: rgba(245, 193, 86, 0.92);
-  color: #1a1202;
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-}
-
-.fs-preshow-hud-bottom {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 11px;
-  background: rgba(10, 12, 16, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(12px);
+.fs-preshow-loading .fs-preshow-kicker {
+  align-self: center;
 }
