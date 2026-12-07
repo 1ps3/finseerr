@@ -131,10 +131,14 @@ const state = {
   controlsHideTimer: null,
   lastVolumeBeforeMute: 1,
 
-  // Cinema Pre-Show & Native 1080p Trailer state
+  // Cinema Pre-Show, Time Machine & Native 1080p Trailer state
   companionAudioActive: false,
   singleTrailerActive: false,
+  timeMachineActive: false,
   bumperActive: false,
+  currentTriviaFacts: [],
+  sessionStartedAt: null,
+  stubMintedForItemId: null,
   preshow: {
     active: false,
     token: 0,
@@ -150,6 +154,23 @@ const state = {
     failedKeys: new Set(),
   },
 
+  // Double Feature Late Show queue state
+  doubleFeature: {
+    queued: null,
+    active: false,
+    triggeredForItemId: null,
+    countdownSec: 300,
+    timerId: null,
+  },
+
+  // TV Skip Intro & Next Episode Up Next state
+  upNext: {
+    active: false,
+    dismissedForItemId: null,
+    countdownSec: 10,
+    timerId: null,
+  },
+
   // Ice Cream Break intermission state
   iceCream: {
     armed: false,
@@ -163,8 +184,10 @@ const state = {
     savedVolume: 1,
   },
 
-  // Steam-style "Find a Movie" tag & strict-rule matcher state
+  // Steam-style "Find a Movie" tag, Showdown Bracket, Time Machine & Stubs state
   finder: {
+    mode: "matcher", // "matcher" | "bracket" | "timemachine" | "stubs"
+    tmYear: 1999,
     // Map<genreName, "match" | "must" | "exclude">
     genreStates: new Map(),
     // Strict always-enforced Era & Rating rules
@@ -173,6 +196,7 @@ const state = {
     scope: "all",
     seenKeys: [],
     currentMatch: null,
+    bracket: null,
   },
 };
 
@@ -1174,6 +1198,53 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
   });
   ctaContainer.appendChild(btnWl);
 
+  // Queue Double Feature & Mint Ticket Stub buttons for Movies in Jellyfin!
+  if (finalJfId && mediaType === "movie") {
+    const btnDf = document.createElement("button");
+    btnDf.type = "button";
+    const syncDfBtn = () => {
+      const queued = state.doubleFeature.queued?.itemId === finalJfId;
+      btnDf.className = `ui-btn${queued ? " active" : ""}`;
+      btnDf.textContent = queued ? "✓ Queued Late Show" : "+ Double Feature";
+    };
+    syncDfBtn();
+    btnDf.addEventListener("click", () => {
+      if (state.doubleFeature.queued?.itemId === finalJfId) {
+        clearDoubleFeatureQueue();
+      } else {
+        queueDoubleFeatureMovie({
+          itemId: finalJfId,
+          tmdbId: discoveredTmdb || null,
+          title,
+          year,
+          rating,
+          overview,
+          posterUrl,
+          runtimeMinutes: runtimeMin,
+        });
+      }
+      syncDfBtn();
+    });
+    ctaContainer.appendChild(btnDf);
+
+    const btnStub = document.createElement("button");
+    btnStub.type = "button";
+    btnStub.className = "ui-btn";
+    btnStub.textContent = "🎟 Save Stub";
+    btnStub.addEventListener("click", () => {
+      mintTicketStub({
+        jellyfinMediaId: finalJfId,
+        tmdbId: discoveredTmdb || null,
+        title,
+        year,
+        posterUrl,
+        runtimeMinutes: runtimeMin,
+        forceManual: true,
+      });
+    });
+    ctaContainer.appendChild(btnStub);
+  }
+
   // Render TV Seasons & Episodes picker if available in Jellyfin
   if (episodes.length > 0) {
     const epSec = body.querySelector('[data-role="episodes-section"]');
@@ -1796,6 +1867,378 @@ async function rollFinderMovie() {
   state.finder.currentMatch = res;
   updateFinderHeaderTelemetry();
   renderFinderResultCard(res);
+}
+
+// ============================================================================
+// 8-Movie Showdown Bracket, Time Machine Trailer Reel & Cinema Ticket Stubs
+// ============================================================================
+function selectFinderMode(mode) {
+  state.finder.mode = mode;
+  document.querySelectorAll("#finderModeSeg .ui-seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === mode);
+  });
+  const showTags = mode === "matcher" || mode === "bracket";
+  document.getElementById("finderTagsBox").hidden = !showTags;
+  document.getElementById("finderResultHost").hidden = mode !== "matcher";
+  document.getElementById("finderBracketHost").hidden = mode !== "bracket";
+  document.getElementById("finderTimeMachineHost").hidden = mode !== "timemachine";
+  document.getElementById("finderStubsHost").hidden = mode !== "stubs";
+
+  const scopeSeg = document.getElementById("finderScopeSeg");
+  const clearBtn = document.getElementById("btnFinderClearTags");
+  const rollBtn = document.getElementById("btnFinderRoll");
+  if (scopeSeg) scopeSeg.hidden = !showTags;
+  if (clearBtn) clearBtn.hidden = !showTags;
+  if (rollBtn) {
+    rollBtn.hidden = !showTags;
+    rollBtn.textContent = mode === "bracket" ? "Start 8-Movie Showdown" : "Find Random Movie";
+  }
+
+  if (mode === "stubs") {
+    renderTicketStubs();
+  }
+}
+
+async function startMovieBracket() {
+  if (!state.seerrConnected && !state.jellyfinConnected) {
+    throw new Error("Connect Seerr or Jellyfin in Settings first");
+  }
+  const { matchGenres, mustGenres, excludeGenres } = getFinderGenreBuckets();
+  const contenders = await invoke("find_movie_bracket", {
+    matchGenres,
+    mustGenres,
+    excludeGenres,
+    mustEras: [...state.finder.mustEras],
+    mustAcclaimed: Boolean(state.finder.mustAcclaimed),
+    scope: state.finder.scope,
+    count: 8,
+  });
+  state.finder.bracket = {
+    round: contenders,
+    nextRound: [],
+    pairIndex: 0,
+    roundNumber: 1,
+    champion: null,
+  };
+  renderBracketStage();
+}
+
+function renderBracketStage() {
+  const host = document.getElementById("finderBracketHost");
+  if (!host) return;
+  const br = state.finder.bracket;
+  if (!br) return;
+
+  if (br.champion) {
+    const champ = br.champion;
+    host.innerHTML = `
+      <div class="fs-bracket-stage">
+        <div class="fs-bracket-head">
+          <span class="fs-preshow-kicker">🏆 SHOWDOWN CHAMPION</span>
+          <button type="button" class="ui-btn" id="btnBracketRematch">New 8-Movie Bracket</button>
+        </div>
+        <div id="bracketChampionCard"></div>
+      </div>
+    `;
+    host.querySelector("#btnBracketRematch")?.addEventListener("click", (e) =>
+      runButtonAction(e.currentTarget, startMovieBracket, { pendingLabel: "DEALING…", okLabel: "READY ✓" })
+    );
+    // Reuse the full Matcher result card inside #bracketChampionCard!
+    const origHost = document.getElementById("finderResultHost");
+    const champBox = host.querySelector("#bracketChampionCard");
+    if (origHost && champBox) {
+      const savedHtml = origHost.innerHTML;
+      renderFinderResultCard(champ);
+      champBox.append(...origHost.childNodes);
+      origHost.innerHTML = savedHtml;
+    }
+    return;
+  }
+
+  const totalPairs = Math.ceil(br.round.length / 2);
+  const roundLabel =
+    br.round.length > 4
+      ? "QUARTERFINALS"
+      : br.round.length > 2
+      ? "SEMIFINALS"
+      : "CHAMPIONSHIP FINAL";
+  const a = br.round[br.pairIndex * 2];
+  const b = br.round[br.pairIndex * 2 + 1];
+
+  // Odd bye automatically advances
+  if (a && !b) {
+    br.nextRound.push(a);
+    advanceBracketPointer();
+    return;
+  }
+
+  const makeCardHtml = (m, idx) => `
+    <button type="button" class="fs-bracket-contender" data-pick="${idx}">
+      <div class="fs-bracket-poster">
+        ${m.posterUrl ? `<img src="${esc(m.posterUrl)}" alt="${esc(m.title)}" />` : `<div class="fs-poster-fallback">${esc(m.title)}</div>`}
+      </div>
+      <div class="fs-bracket-info">
+        <div class="ui-card-title" style="font-size: 15px;">${esc(m.title)}</div>
+        <div class="fs-detail-facts">
+          ${m.year ? `<span class="ui-pill">${esc(m.year)}</span>` : ""}
+          ${typeof m.rating === "number" && m.rating > 0 ? `<span class="ui-pill">★ ${m.rating.toFixed(1)}</span>` : ""}
+          ${m.runtimeMinutes ? `<span class="ui-pill">${m.runtimeMinutes}m</span>` : ""}
+        </div>
+        <div class="fs-bracket-overview">${esc(m.overview || "No synopsis available.")}</div>
+      </div>
+    </button>
+  `;
+
+  host.innerHTML = `
+    <div class="fs-bracket-stage">
+      <div class="fs-bracket-head">
+        <span class="fs-preshow-kicker">${roundLabel} · MATCH ${br.pairIndex + 1} OF ${totalPairs}</span>
+        <span class="ui-subtag">CLICK YOUR PICK TO ADVANCE</span>
+      </div>
+      <div class="fs-bracket-versus">
+        ${makeCardHtml(a, 0)}
+        <div class="fs-bracket-vs-badge">VS</div>
+        ${makeCardHtml(b, 1)}
+      </div>
+    </div>
+  `;
+
+  host.querySelectorAll(".fs-bracket-contender").forEach((btn) => {
+    const pick = Number(btn.dataset.pick) === 0 ? a : b;
+    attachResilientImage(btn.querySelector("img"), pick.title);
+    btn.addEventListener("click", () => {
+      br.nextRound.push(pick);
+      advanceBracketPointer();
+    });
+  });
+}
+
+function advanceBracketPointer() {
+  const br = state.finder.bracket;
+  if (!br) return;
+  br.pairIndex++;
+  if (br.pairIndex * 2 >= br.round.length) {
+    if (br.nextRound.length === 1) {
+      br.champion = br.nextRound[0];
+    } else {
+      br.round = br.nextRound;
+      br.nextRound = [];
+      br.pairIndex = 0;
+      br.roundNumber++;
+    }
+  }
+  renderBracketStage();
+}
+
+async function launchTimeMachineReel(year) {
+  if (!state.seerrConnected && !state.jellyfinConnected) {
+    showToast("Connect Seerr or Jellyfin in Settings first", "warn");
+    return;
+  }
+  const targetYear = Math.min(2026, Math.max(1950, Number(year) || 1999));
+  if (state.nowPlaying && !state.nowPlaying.isTrailer) {
+    reportProgress("stop");
+    await destroyHlsAndSession();
+  }
+  stopCompanionAndPreloadMedia();
+  videoEl.pause();
+  videoEl.removeAttribute("src");
+  videoEl.load();
+  closePlayerPopovers();
+
+  const token = ++state.preshow.token;
+  state.preshow.active = true;
+  state.timeMachineActive = true;
+  state.singleTrailerActive = false;
+  state.preshow.featureItemId = null;
+  state.preshow.featureTitle = `${targetYear} Time Machine Reel`;
+  state.preshow.featureMeta = null;
+  state.preshow.savedFeatureItem = state.selectedItem ? { ...state.selectedItem } : null;
+  // Fetch movie trivia facts in background for Pre-Show Trivia Slides & Ice Cream Break!
+  state.currentTriviaFacts = [];
+  if (tmdbId && state.seerrConnected) {
+    invoke("seerr_media_detail", { mediaType: "movie", tmdbId })
+      .then((sd) => {
+        if (Array.isArray(sd?.triviaFacts) && sd.triviaFacts.length > 0) {
+          state.currentTriviaFacts = sd.triviaFacts;
+        }
+      })
+      .catch(() => {});
+  }
+
+  state.preshow.queue = [];
+  state.preshow.index = 0;
+  state.preshow.playedCount = 0;
+  state.preshow.failedKeys = new Set();
+
+  playerEmpty.hidden = true;
+  playerStage.classList.add("is-timemachine-mode");
+  playerStage.classList.remove("is-preshow-mode", "is-single-trailer-mode", "has-media");
+
+  const loadingEl = document.getElementById("preshowLoading");
+  document.getElementById("preshowKicker").textContent = `TIME MACHINE · ${targetYear}`;
+  document.getElementById("preshowLoadingTitle").textContent = `Tuning into ${targetYear}…`;
+  document.getElementById("preshowLoadingDesc").textContent = "Loading endless 1080p theatrical trailer reel";
+  loadingEl.hidden = false;
+
+  if (state.windowMode === "full") {
+    selectView("player", { preserveHistory: true });
+  }
+
+  try {
+    const trailers = await invoke("get_cinema_trailers", {
+      itemId: null,
+      tmdbId: null,
+      year: targetYear,
+    });
+    if (!state.preshow.active || token !== state.preshow.token) return;
+    if (!trailers || trailers.length === 0) {
+      exitTimeMachineReel();
+      showToast(`No trailers found for ${targetYear} — try another year`, "warn");
+      return;
+    }
+    state.preshow.queue = trailers;
+    state.preshow.index = 0;
+    await loadCurrentPreshowTrailer();
+  } catch (err) {
+    if (!state.preshow.active || token !== state.preshow.token) return;
+    exitTimeMachineReel();
+    showToast(`Time Machine failed: ${err}`, "danger");
+  }
+}
+
+function exitTimeMachineReel() {
+  stopCinemaPreShow(true);
+  videoEl.pause();
+  videoEl.removeAttribute("src");
+  videoEl.load();
+  state.nowPlaying = null;
+  playerStage.classList.remove("has-media", "is-timemachine-mode");
+  playerEmpty.hidden = false;
+  if (state.windowMode === "full") {
+    selectView("finder", { preserveHistory: true });
+  }
+}
+
+function getTicketStubs() {
+  if (!state.config) return [];
+  if (!Array.isArray(state.config.ui.ticketStubs)) {
+    state.config.ui.ticketStubs = [];
+  }
+  return state.config.ui.ticketStubs;
+}
+
+function fmtClockShort(dateObj) {
+  const d = dateObj || new Date();
+  let h = d.getHours();
+  const m = String(d.getMinutes()).padStart(2, "0");
+  const ampm = h >= 12 ? "PM" : "AM";
+  h = h % 12 || 12;
+  return `${h}:${m} ${ampm}`;
+}
+
+function mintTicketStub({
+  jellyfinMediaId = null,
+  tmdbId = null,
+  title,
+  year = null,
+  posterUrl = null,
+  runtimeMinutes = null,
+  forceManual = false,
+}) {
+  if (!state.config || !title) return;
+  if (!forceManual && state.config.ui.collectTicketStubs === false) return;
+  const list = getTicketStubs();
+  const now = new Date();
+  const dateStr = now.toISOString().slice(0, 10);
+  const dupKey = `${title.toLowerCase()}::${dateStr}`;
+  if (!forceManual && list.some((s) => `${(s.title || "").toLowerCase()}::${s.watchedDate}` === dupKey)) {
+    return;
+  }
+
+  const accent = (posterUrl && posterColorCache.get(posterUrl)) || "#c084fc";
+  const startDt = state.sessionStartedAt ? new Date(state.sessionStartedAt) : now;
+  const stub = {
+    id: `stub-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    tmdbId: tmdbId || null,
+    jellyfinMediaId: jellyfinMediaId || null,
+    title,
+    year: year ? String(year) : null,
+    posterUrl: posterUrl || null,
+    accentColor: accent,
+    watchedDate: dateStr,
+    startTime: fmtClockShort(startDt),
+    endTime: fmtClockShort(now),
+    runtimeMinutes: runtimeMinutes || null,
+    screenNumber: (list.length % 12) + 1,
+    userRating: 0,
+    note: "",
+  };
+  list.unshift(stub);
+  if (list.length > 200) list.length = 200;
+  invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+  renderTicketStubs();
+  showToast(`🎟 Ticket Stub saved for "${title}"`, "ok");
+}
+
+function renderTicketStubs() {
+  const grid = document.getElementById("finderStubsGrid");
+  const countEl = document.getElementById("finderStubsCount");
+  if (!grid || !countEl) return;
+
+  const list = getTicketStubs();
+  countEl.textContent = `${list.length} STUB${list.length === 1 ? "" : "S"}`;
+  if (list.length === 0) {
+    grid.innerHTML = `<div class="fs-finder-empty" style="grid-column: 1 / -1;"><div class="ui-card-title">No Ticket Stubs Yet</div><div class="ui-row-desc">Finish a movie (or click <strong>🎟 Save Stub</strong> on any movie's detail page) to start your movie-night scrapbook.</div></div>`;
+    return;
+  }
+
+  grid.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const stub of list) {
+    const card = document.createElement("div");
+    card.className = "fs-stub-card";
+    if (stub.accentColor) card.style.setProperty("--stub-accent", stub.accentColor);
+    const starsHtml = [1, 2, 3, 4, 5]
+      .map(
+        (n) =>
+          `<button type="button" class="fs-stub-star${(stub.userRating || 0) >= n ? " is-lit" : ""}" data-star="${n}" aria-label="Rate ${n} stars">★</button>`
+      )
+      .join("");
+    card.innerHTML = `
+      <div class="fs-stub-poster">
+        ${stub.posterUrl ? `<img src="${esc(stub.posterUrl)}" alt="${esc(stub.title)}" />` : `<div class="fs-poster-fallback">${esc(stub.title)}</div>`}
+      </div>
+      <div class="fs-stub-body">
+        <div class="fs-stub-kicker">
+          <span>ADMIT ONE · SCREEN ${stub.screenNumber || 1}</span>
+          <button type="button" class="fs-search-clear" data-role="del-stub" style="position: static;" title="Delete stub">✕</button>
+        </div>
+        <div class="fs-stub-title">${esc(stub.title)}${stub.year ? ` (${esc(stub.year)})` : ""}</div>
+        <div class="fs-stub-meta">${esc(stub.watchedDate)} · ${esc(stub.startTime)} → ${esc(stub.endTime)}${stub.runtimeMinutes ? ` · ${stub.runtimeMinutes}m` : ""}</div>
+        <div class="fs-stub-stars">${starsHtml}</div>
+      </div>
+    `;
+    attachResilientImage(card.querySelector("img"), stub.title);
+    card.querySelectorAll(".fs-stub-star").forEach((sBtn) => {
+      sBtn.addEventListener("click", () => {
+        const val = Number(sBtn.dataset.star);
+        stub.userRating = stub.userRating === val ? 0 : val;
+        invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+        renderTicketStubs();
+      });
+    });
+    card.querySelector('[data-role="del-stub"]')?.addEventListener("click", () => {
+      const idx = list.findIndex((x) => x.id === stub.id);
+      if (idx >= 0) {
+        list.splice(idx, 1);
+        invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+        renderTicketStubs();
+      }
+    });
+    frag.appendChild(card);
+  }
+  grid.appendChild(frag);
 }
 
 // ============================================================================
@@ -2758,7 +3201,17 @@ function triggerIceCreamBreak() {
   clearInterval(state.iceCream.timerId);
   state.iceCream.timerId = setInterval(updateBreakClock, 1000);
 
-  // 2. Quick, smooth 240ms visual fade-in
+  // 2. Quick, smooth 240ms visual fade-in (+ optional Trivia Fact line when enabled!)
+  const triviaLine = document.getElementById("iceCreamTriviaLine");
+  if (triviaLine) {
+    const facts = state.currentTriviaFacts || [];
+    if (state.config?.ui?.preshowTriviaSlides !== false && facts.length > 0) {
+      triviaLine.textContent = facts[Math.floor(Math.random() * facts.length)];
+      triviaLine.hidden = false;
+    } else {
+      triviaLine.hidden = true;
+    }
+  }
   const ov = document.getElementById("iceCreamOverlay");
   if (ov) {
     ov.classList.remove("is-visible");
@@ -2824,6 +3277,317 @@ function updateTimelineUI() {
   }
 
   updateCaptionsAtTime(cur);
+  updateSkipIntroAndUpNext(cur, dur);
+  checkFeatureCompletionHooks(cur, dur);
+}
+
+// ============================================================================
+// Theater Ambilight, Double Feature, Skip Intro/Up Next & Pre-Show Trivia
+// ============================================================================
+const ambilightCanvas = document.createElement("canvas");
+ambilightCanvas.width = 12;
+ambilightCanvas.height = 8;
+const ambilightCtx = ambilightCanvas.getContext("2d", { willReadFrequently: true });
+let ambilightTimer = null;
+let ambilightCorsBlocked = false;
+
+function sampleAmbilightFrame() {
+  const playerCard = document.getElementById("playerCard");
+  if (!playerCard) return;
+  const enabled =
+    state.config?.ui?.cinemaAmbilight !== false &&
+    document.documentElement.dataset.theme !== "liquidglass" &&
+    !document.fullscreenElement &&
+    !document.hidden &&
+    (state.activeView === "player" || state.windowMode === "compact") &&
+    state.nowPlaying &&
+    !videoEl.paused &&
+    !videoEl.ended &&
+    videoEl.readyState >= 2;
+
+  if (!enabled) {
+    if (state.config?.ui?.cinemaAmbilight === false) {
+      playerCard.classList.remove("has-ambilight");
+    }
+    return;
+  }
+
+  playerCard.classList.add("has-ambilight");
+
+  if (!ambilightCorsBlocked && ambilightCtx) {
+    try {
+      ambilightCtx.drawImage(videoEl, 0, 0, 12, 8);
+      const { data } = ambilightCtx.getImageData(0, 0, 12, 8);
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        r += data[i];
+        g += data[i + 1];
+        b += data[i + 2];
+        n++;
+      }
+      if (n > 0) {
+        const hex = rgbToVibrantHex(r / n, g / n, b / n);
+        playerCard.style.setProperty("--ambilight-color", hex);
+        return;
+      }
+    } catch (_) {
+      ambilightCorsBlocked = true;
+    }
+  }
+
+  // Graceful CORS fallback: use the active movie's vibrant poster color
+  const fallback =
+    (state.nowPlaying?.posterUrl && posterColorCache.get(state.nowPlaying.posterUrl)) ||
+    "#6e56cf";
+  playerCard.style.setProperty("--ambilight-color", fallback);
+}
+
+function startAmbilightPoller() {
+  if (ambilightTimer) return;
+  ambilightTimer = setInterval(sampleAmbilightFrame, 190);
+}
+
+function syncDoubleFeatureBadge() {
+  const btn = document.getElementById("btnDoubleQueuedPill");
+  if (!btn) return;
+  const q = state.doubleFeature.queued;
+  if (q && q.title) {
+    btn.textContent = `Late Show: ${q.title} ✕`;
+    btn.hidden = false;
+  } else {
+    btn.hidden = true;
+  }
+}
+
+function queueDoubleFeatureMovie(movie) {
+  state.doubleFeature.queued = movie;
+  state.doubleFeature.triggeredForItemId = null;
+  syncDoubleFeatureBadge();
+  showToast(`Queued Double Feature: "${movie.title}"`, "ok");
+}
+
+function clearDoubleFeatureQueue() {
+  state.doubleFeature.queued = null;
+  state.doubleFeature.triggeredForItemId = null;
+  closeDoubleFeatureIntermission();
+  syncDoubleFeatureBadge();
+}
+
+function closeDoubleFeatureIntermission() {
+  clearInterval(state.doubleFeature.timerId);
+  state.doubleFeature.timerId = null;
+  state.doubleFeature.active = false;
+  const ov = document.getElementById("doubleFeatureOverlay");
+  if (ov) ov.hidden = true;
+}
+
+function triggerDoubleFeatureIntermission() {
+  const q = state.doubleFeature.queued;
+  if (!q || state.doubleFeature.active) return;
+  state.doubleFeature.active = true;
+  state.doubleFeature.countdownSec = 300;
+  videoEl.pause();
+  updatePlayPauseUI();
+
+  const posterBox = document.getElementById("doubleNextPoster");
+  const titleEl = document.getElementById("doubleNextTitle");
+  const metaEl = document.getElementById("doubleNextMeta");
+  if (posterBox) {
+    posterBox.innerHTML = q.posterUrl
+      ? `<img src="${esc(q.posterUrl)}" alt="${esc(q.title)}" />`
+      : `<div class="fs-poster-fallback">${esc(q.title)}</div>`;
+  }
+  if (titleEl) titleEl.textContent = q.year ? `${q.title} (${q.year})` : q.title;
+
+  const tick = () => {
+    if (metaEl) metaEl.textContent = `Late Show starts in ${fmtTime(state.doubleFeature.countdownSec)}`;
+    if (state.doubleFeature.countdownSec <= 0) {
+      startQueuedDoubleFeature(false);
+      return;
+    }
+    state.doubleFeature.countdownSec--;
+  };
+  tick();
+  clearInterval(state.doubleFeature.timerId);
+  state.doubleFeature.timerId = setInterval(tick, 1000);
+
+  const ov = document.getElementById("doubleFeatureOverlay");
+  if (ov) ov.hidden = false;
+}
+
+async function startQueuedDoubleFeature(withTrailers = false) {
+  const q = state.doubleFeature.queued;
+  if (!q) return;
+  clearDoubleFeatureQueue();
+  if (withTrailers) {
+    await startCinemaPreShow({
+      itemId: q.itemId,
+      title: q.title,
+      year: q.year ? Number(q.year) : undefined,
+      tmdbId: q.tmdbId,
+      posterUrl: q.posterUrl,
+      rating: q.rating,
+      overview: q.overview,
+      runtimeMinutes: q.runtimeMinutes,
+      forceFromStart: true,
+    });
+  } else {
+    await playJellyfinItem(q.itemId, {
+      mediaType: "movie",
+      title: q.title,
+      year: q.year ? Number(q.year) : undefined,
+      tmdbId: q.tmdbId,
+      posterUrl: q.posterUrl,
+      rating: q.rating,
+      overview: q.overview,
+      runtimeMinutes: q.runtimeMinutes,
+      skipPreShow: true,
+      forceFromStart: true,
+    });
+  }
+}
+
+function cancelUpNextCountdown(markDismissed = false) {
+  clearInterval(state.upNext.timerId);
+  state.upNext.timerId = null;
+  state.upNext.active = false;
+  if (markDismissed && state.nowPlaying?.itemId) {
+    state.upNext.dismissedForItemId = state.nowPlaying.itemId;
+  }
+  const card = document.getElementById("upNextCard");
+  if (card) card.hidden = true;
+}
+
+function playQueuedNextEpisode() {
+  const nxt = state.nowPlaying?.nextEpisode;
+  cancelUpNextCountdown(false);
+  if (!nxt?.id) return;
+  playJellyfinItem(nxt.id, {
+    mediaType: "episode",
+    title: nxt.title,
+    posterUrl: nxt.posterUrl,
+    skipPreShow: true,
+    forceFromStart: true,
+  });
+}
+
+function updateSkipIntroAndUpNext(cur, dur) {
+  const skipBtn = document.getElementById("btnSkipIntro");
+  const np = state.nowPlaying;
+  const enabled = state.config?.ui?.skipIntroAndUpNext !== false;
+
+  if (!enabled || !np || np.isTrailer || state.preshow.active || state.singleTrailerActive) {
+    if (skipBtn) skipBtn.hidden = true;
+    if (state.upNext.active) cancelUpNextCountdown(false);
+    return;
+  }
+
+  // 1. Floating Skip Intro Pill
+  if (skipBtn) {
+    const hasIntro =
+      typeof np.introStartSeconds === "number" &&
+      typeof np.introEndSeconds === "number" &&
+      np.introEndSeconds > np.introStartSeconds + 4;
+    const inIntro = hasIntro && cur >= np.introStartSeconds && cur < np.introEndSeconds - 1.5;
+    skipBtn.hidden = !inIntro;
+  }
+
+  // 2. Next Episode Countdown Card (TV Episodes near end credits or final 35s)
+  if (np.mediaType === "episode" && np.nextEpisode && dur > 60) {
+    const triggerSec =
+      typeof np.creditsStartSeconds === "number" && np.creditsStartSeconds > dur * 0.65
+        ? np.creditsStartSeconds
+        : Math.max(dur - 35, dur * 0.94);
+
+    if (cur >= triggerSec && !state.upNext.active && state.upNext.dismissedForItemId !== np.itemId) {
+      state.upNext.active = true;
+      state.upNext.countdownSec = 10;
+      const card = document.getElementById("upNextCard");
+      const titleEl = document.getElementById("upNextTitle");
+      const tagEl = document.getElementById("upNextCountdownTag");
+      const code =
+        np.nextEpisode.seasonNumber && np.nextEpisode.episodeNumber
+          ? `S${String(np.nextEpisode.seasonNumber).padStart(2, "0")}E${String(np.nextEpisode.episodeNumber).padStart(2, "0")} · `
+          : "";
+      if (titleEl) titleEl.textContent = `${code}${np.nextEpisode.title}`;
+      const tick = () => {
+        if (tagEl) tagEl.textContent = `NEXT EPISODE IN ${state.upNext.countdownSec}S`;
+        if (state.upNext.countdownSec <= 0) {
+          playQueuedNextEpisode();
+          return;
+        }
+        state.upNext.countdownSec--;
+      };
+      tick();
+      clearInterval(state.upNext.timerId);
+      state.upNext.timerId = setInterval(tick, 1000);
+      if (card) card.hidden = false;
+    } else if (cur < triggerSec - 5 && state.upNext.active) {
+      cancelUpNextCountdown(false);
+    }
+  }
+}
+
+function checkFeatureCompletionHooks(cur, dur) {
+  const np = state.nowPlaying;
+  if (!np || np.isTrailer || state.preshow.active || state.singleTrailerActive || dur <= 120) return;
+
+  // 1. Auto-mint Cinema Ticket Stub once movie reaches >= 90% watched
+  if (
+    (np.mediaType === "movie" || !np.mediaType) &&
+    cur >= dur * 0.9 &&
+    state.stubMintedForItemId !== np.itemId
+  ) {
+    state.stubMintedForItemId = np.itemId;
+    mintTicketStub({
+      jellyfinMediaId: np.itemId,
+      tmdbId: np.tmdbId || null,
+      title: np.title,
+      year: np.year || null,
+      posterUrl: np.posterUrl || null,
+      runtimeMinutes: Math.round(dur / 60),
+    });
+  }
+
+  // 2. Trigger Double Feature Intermission at credits or >= 95% if a Late Show is queued
+  if (
+    state.doubleFeature.queued &&
+    !state.doubleFeature.active &&
+    state.doubleFeature.triggeredForItemId !== np.itemId
+  ) {
+    const dfTrigger =
+      typeof np.creditsStartSeconds === "number" && np.creditsStartSeconds > dur * 0.75
+        ? np.creditsStartSeconds
+        : dur * 0.955;
+    if (cur >= dfTrigger) {
+      state.doubleFeature.triggeredForItemId = np.itemId;
+      triggerDoubleFeatureIntermission();
+    }
+  }
+}
+
+function showPreshowTriviaSlide(factText, kicker = "DID YOU KNOW?") {
+  const ov = document.getElementById("preshowTriviaOverlay");
+  if (!ov || !factText || state.config?.ui?.preshowTriviaSlides === false) {
+    return Promise.resolve();
+  }
+  document.getElementById("triviaKicker").textContent = kicker;
+  document.getElementById("triviaFactText").textContent = factText;
+  ov.hidden = false;
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      ov.removeEventListener("click", finish);
+      ov.hidden = true;
+      resolve();
+    };
+    ov.addEventListener("click", finish);
+    timer = setTimeout(finish, 3600);
+  });
 }
 
 async function destroyHlsAndSession() {
@@ -3254,13 +4018,16 @@ function stopCinemaPreShow(restoreFeatureInspector = false) {
   const saved = state.preshow.savedFeatureItem;
   state.preshow.active = false;
   state.singleTrailerActive = false;
+  state.timeMachineActive = false;
   state.preshow.token++;
   state.preshow.playGen++;
   state.preshow.savedFeatureItem = null;
   stopCompanionAndPreloadMedia();
-  playerStage.classList.remove("is-preshow-mode", "is-single-trailer-mode");
+  playerStage.classList.remove("is-preshow-mode", "is-single-trailer-mode", "is-timemachine-mode");
   const loadingEl = document.getElementById("preshowLoading");
   if (loadingEl) loadingEl.hidden = true;
+  const triviaOv = document.getElementById("preshowTriviaOverlay");
+  if (triviaOv) triviaOv.hidden = true;
   if (restoreFeatureInspector && saved) {
     selectInspectorItem(saved);
   }
@@ -3592,11 +4359,14 @@ async function loadCurrentPreshowTrailer() {
 
     const autoLimit = Number(state.config?.ui?.trailerAutoStartCount ?? 0);
     const countTag =
-      autoLimit > 0 ? ` (${ps.playedCount + 1} OF ${autoLimit})` : "";
+      !state.timeMachineActive && autoLimit > 0 ? ` (${ps.playedCount + 1} OF ${autoLimit})` : "";
+    const subPrefix = state.timeMachineActive
+      ? `${ps.featureTitle.toUpperCase()} · 1080P HD`
+      : `CINEMA PRE-SHOW${countTag} · 1080P HD · UP NEXT: ${ps.featureTitle.toUpperCase()}`;
 
     await mountNative1080pTrailerStream(stream, {
       title: `${current.title} (${current.year})`,
-      subtitle: `CINEMA PRE-SHOW${countTag} · 1080P HD · UP NEXT: ${ps.featureTitle.toUpperCase()}`,
+      subtitle: subPrefix,
       gen,
     });
 
@@ -3610,7 +4380,7 @@ async function loadCurrentPreshowTrailer() {
   }
 }
 
-function advancePreshowTrailer(markCurrentFailed = false) {
+async function advancePreshowTrailer(markCurrentFailed = false) {
   const ps = state.preshow;
   if (!ps.active || ps.queue.length === 0) return;
   if (markCurrentFailed && ps.queue[ps.index]) {
@@ -3618,9 +4388,23 @@ function advancePreshowTrailer(markCurrentFailed = false) {
   } else {
     ps.playedCount++;
     const autoLimit = Number(state.config?.ui?.trailerAutoStartCount ?? 0);
-    if (autoLimit > 0 && ps.playedCount >= autoLimit) {
+    if (!state.timeMachineActive && autoLimit > 0 && ps.playedCount >= autoLimit) {
       transitionFromPreshowToFeature();
       return;
+    }
+    // Optional Retro Cinema Trivia Slide between trailers when enabled in Settings!
+    if (
+      !state.timeMachineActive &&
+      state.config?.ui?.preshowTriviaSlides !== false &&
+      state.currentTriviaFacts.length > 0 &&
+      ps.playedCount % 2 === 1
+    ) {
+      const fact =
+        state.currentTriviaFacts[Math.floor((ps.playedCount - 1) / 2) % state.currentTriviaFacts.length];
+      videoEl.pause();
+      if (trailerAudioEl) trailerAudioEl.pause();
+      await showPreshowTriviaSlide(fact, `FEATURE TRIVIA · ${ps.featureTitle.toUpperCase()}`);
+      if (!ps.active) return;
     }
   }
   ps.index++;
@@ -3680,6 +4464,18 @@ async function startCinemaPreShow({
       })
       .catch(() => {});
   }
+  // Fetch movie trivia facts in background for Pre-Show Trivia Slides & Ice Cream Break!
+  state.currentTriviaFacts = [];
+  if (tmdbId && state.seerrConnected) {
+    invoke("seerr_media_detail", { mediaType: "movie", tmdbId })
+      .then((sd) => {
+        if (Array.isArray(sd?.triviaFacts) && sd.triviaFacts.length > 0) {
+          state.currentTriviaFacts = sd.triviaFacts;
+        }
+      })
+      .catch(() => {});
+  }
+
   state.preshow.queue = [];
   state.preshow.index = 0;
   state.preshow.playedCount = 0;
@@ -3866,6 +4662,27 @@ async function playJellyfinItem(itemId, metaHint = null) {
 
     state.iceCream.triggered = false;
     state.iceCream.active = false;
+    state.sessionStartedAt = Date.now();
+    state.stubMintedForItemId = null;
+    ambilightCorsBlocked = false;
+    cancelUpNextCountdown(false);
+    closeDoubleFeatureIntermission();
+    syncDoubleFeatureBadge();
+
+    // Fetch trivia facts in background for Ice Cream Break if not already populated by Pre-Show
+    if (state.currentTriviaFacts.length === 0 && info.tmdbId && state.seerrConnected) {
+      invoke("seerr_media_detail", {
+        mediaType: info.mediaType === "episode" ? "tv" : "movie",
+        tmdbId: info.tmdbId,
+      })
+        .then((sd) => {
+          if (Array.isArray(sd?.triviaFacts) && sd.triviaFacts.length > 0) {
+            state.currentTriviaFacts = sd.triviaFacts;
+          }
+        })
+        .catch(() => {});
+    }
+
     computeAndRenderTimelineNotches();
     if (state.iceCream.armed) {
       if (startAt > state.iceCream.targetSeconds + 3) {
@@ -3941,6 +4758,11 @@ function hydrateSettingsForm(cfg) {
   swBumper.classList.toggle("on", bumperOn);
   swBumper.setAttribute("aria-checked", String(bumperOn));
 
+  const swTrivia = document.getElementById("swPreshowTrivia");
+  const triviaOn = cfg.ui.preshowTriviaSlides !== false;
+  swTrivia.classList.toggle("on", triviaOn);
+  swTrivia.setAttribute("aria-checked", String(triviaOn));
+
   const swIce = document.getElementById("swIceCreamBreak");
   const iceOn = !!cfg.ui.iceCreamBreak;
   swIce.classList.toggle("on", iceOn);
@@ -3952,6 +4774,24 @@ function hydrateSettingsForm(cfg) {
   iceSlider.value = String(icePct);
   syncSliderFill(iceSlider);
   document.getElementById("iceCreamPctReadout").innerHTML = `${icePct}<span class="ui-unit">%</span>`;
+
+  const swAmbi = document.getElementById("swCinemaAmbilight");
+  const ambiOn = cfg.ui.cinemaAmbilight !== false;
+  swAmbi.classList.toggle("on", ambiOn);
+  swAmbi.setAttribute("aria-checked", String(ambiOn));
+  if (!ambiOn) {
+    document.getElementById("playerCard")?.classList.remove("has-ambilight");
+  }
+
+  const swSkip = document.getElementById("swSkipIntroUpNext");
+  const skipOn = cfg.ui.skipIntroAndUpNext !== false;
+  swSkip.classList.toggle("on", skipOn);
+  swSkip.setAttribute("aria-checked", String(skipOn));
+
+  const swStubs = document.getElementById("swCollectStubs");
+  const stubsOn = cfg.ui.collectTicketStubs !== false;
+  swStubs.classList.toggle("on", stubsOn);
+  swStubs.setAttribute("aria-checked", String(stubsOn));
 
   const swSync = document.getElementById("swSyncProgress");
   swSync.classList.toggle("on", !!cfg.ui.reportWatchProgress);
@@ -4079,7 +4919,11 @@ async function boot() {
     });
   });
 
-  // Steam-Style "Find a Movie" controls
+  // Steam-Style "Find a Movie" controls (Matcher | Showdown Bracket | Time Machine | Ticket Stubs)
+  document.querySelectorAll("#finderModeSeg .ui-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => selectFinderMode(btn.dataset.mode));
+  });
+
   document.querySelectorAll("#finderScopeSeg .ui-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("#finderScopeSeg .ui-seg-btn").forEach((b) => b.classList.remove("active"));
@@ -4104,18 +4948,69 @@ async function boot() {
     updateFinderHeaderTelemetry();
   });
 
-  document.getElementById("btnFinderRoll").addEventListener("click", (e) =>
+  document.getElementById("btnFinderRoll").addEventListener("click", (e) => {
+    const isBracket = state.finder.mode === "bracket";
     runButtonAction(
       e.currentTarget,
       async () => {
         try {
-          await rollFinderMovie();
+          if (isBracket) {
+            await startMovieBracket();
+          } else {
+            await rollFinderMovie();
+          }
         } catch (err) {
           showToast(String(err), "warn");
           throw err;
         }
       },
-      { pendingLabel: "ROLLING…", okLabel: "FOUND ✓" }
+      { pendingLabel: isBracket ? "DEALING…" : "ROLLING…", okLabel: isBracket ? "READY ✓" : "FOUND ✓" }
+    );
+  });
+
+  document.getElementById("btnStartBracketInline")?.addEventListener("click", (e) =>
+    runButtonAction(
+      e.currentTarget,
+      async () => {
+        try {
+          await startMovieBracket();
+        } catch (err) {
+          showToast(String(err), "warn");
+          throw err;
+        }
+      },
+      { pendingLabel: "DEALING…", okLabel: "READY ✓" }
+    )
+  );
+
+  // Time Machine Era & Year Controls
+  const tmYearSlider = document.getElementById("tmYearSlider");
+  const syncTimeMachineYearUI = (year) => {
+    const y = Math.min(2026, Math.max(1975, Number(year) || 1999));
+    state.finder.tmYear = y;
+    if (tmYearSlider) {
+      tmYearSlider.value = String(y);
+      syncSliderFill(tmYearSlider);
+    }
+    const badge = document.getElementById("tmYearBadge");
+    if (badge) badge.textContent = `YEAR ${y}`;
+    const readout = document.getElementById("tmYearReadout");
+    if (readout) readout.textContent = String(y);
+    document.querySelectorAll("#tmDecadePresets .fs-tag-chip").forEach((c) => {
+      c.classList.toggle("is-match", Number(c.dataset.tmYear) === y);
+    });
+  };
+  document.querySelectorAll("#tmDecadePresets .fs-tag-chip").forEach((chip) => {
+    chip.addEventListener("click", () => syncTimeMachineYearUI(chip.dataset.tmYear));
+  });
+  tmYearSlider?.addEventListener("input", () => syncTimeMachineYearUI(tmYearSlider.value));
+  syncTimeMachineYearUI(state.finder.tmYear);
+
+  document.getElementById("btnLaunchTimeMachine")?.addEventListener("click", (e) =>
+    runButtonAction(
+      e.currentTarget,
+      () => launchTimeMachineReel(state.finder.tmYear),
+      { pendingLabel: "TUNING…", okLabel: "ROLLING ✓" }
     )
   );
 
@@ -4288,7 +5183,7 @@ async function boot() {
   document.getElementById("btnCompactMpv").addEventListener("click", openCurrentInMpv);
   document.getElementById("btnPlayerFullscreen").addEventListener("click", toggleFullscreen);
 
-  // Native Cinema Pre-Show & Single Trailer controls
+  // Native Cinema Pre-Show, Time Machine, Skip Intro, Up Next & Double Feature controls
   document.getElementById("btnPreshowNext").addEventListener("click", (e) => {
     e.stopPropagation();
     advancePreshowTrailer(false);
@@ -4296,6 +5191,49 @@ async function boot() {
   document.getElementById("btnPreshowStartMovie").addEventListener("click", (e) => {
     e.stopPropagation();
     transitionFromPreshowToFeature();
+  });
+  document.getElementById("btnTmNext")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    advancePreshowTrailer(false);
+  });
+  document.getElementById("btnTmExit")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    exitTimeMachineReel();
+  });
+  document.getElementById("btnSkipIntro")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const endSec = state.nowPlaying?.introEndSeconds;
+    if (typeof endSec === "number" && Number.isFinite(endSec)) {
+      videoEl.currentTime = endSec + 0.25;
+      e.currentTarget.hidden = true;
+      updateTimelineUI();
+      reportProgress("progress");
+    }
+  });
+  document.getElementById("btnUpNextPlayNow")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    playQueuedNextEpisode();
+  });
+  document.getElementById("btnUpNextCancel")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    cancelUpNextCountdown(true);
+  });
+  document.getElementById("btnDoubleQueuedPill")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    clearDoubleFeatureQueue();
+    showToast("Cleared queued Double Feature", "ok");
+  });
+  document.getElementById("btnDoubleStartNow")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    startQueuedDoubleFeature(false);
+  });
+  document.getElementById("btnDoubleTrailers")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    startQueuedDoubleFeature(true);
+  });
+  document.getElementById("btnDoubleCancel")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    clearDoubleFeatureQueue();
   });
   document.getElementById("btnResumeIceCream").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -4535,6 +5473,30 @@ async function boot() {
           advancePreshowTrailer(false);
         } else {
           reportProgress("stop");
+          const np = state.nowPlaying;
+          if (np && !np.isTrailer) {
+            if (np.mediaType === "movie" && state.stubMintedForItemId !== np.itemId) {
+              state.stubMintedForItemId = np.itemId;
+              mintTicketStub({
+                itemId: np.itemId,
+                tmdbId: np.tmdbId,
+                title: np.title,
+                year: np.year,
+                posterUrl: np.posterUrl,
+              });
+            }
+            if (state.doubleFeature.queued && state.doubleFeature.triggeredForItemId !== np.itemId) {
+              state.doubleFeature.triggeredForItemId = np.itemId;
+              triggerDoubleFeatureIntermission();
+            } else if (
+              np.mediaType === "episode" &&
+              np.nextEpisode &&
+              state.config?.ui?.skipIntroAndUpNext !== false &&
+              !state.upNext.dismissedForItemId
+            ) {
+              playQueuedNextEpisode();
+            }
+          }
         }
       } else if (evName === "error" && state.preshow.active) {
         advancePreshowTrailer(true);
@@ -4689,6 +5651,16 @@ async function boot() {
     }
   });
 
+  document.getElementById("swPreshowTrivia").addEventListener("click", (e) => {
+    const sw = e.currentTarget;
+    const on = sw.classList.toggle("on");
+    sw.setAttribute("aria-checked", String(on));
+    if (state.config) {
+      state.config.ui.preshowTriviaSlides = on;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  });
+
   document.getElementById("swIceCreamBreak").addEventListener("click", (e) => {
     const sw = e.currentTarget;
     const on = sw.classList.toggle("on");
@@ -4714,6 +5686,44 @@ async function boot() {
   icePctSlider.addEventListener("change", () => {
     if (state.config) {
       state.config.ui.iceCreamBreakPercent = Number(icePctSlider.value);
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  });
+
+  document.getElementById("swCinemaAmbilight").addEventListener("click", (e) => {
+    const sw = e.currentTarget;
+    const on = sw.classList.toggle("on");
+    sw.setAttribute("aria-checked", String(on));
+    if (!on) {
+      document.getElementById("playerCard")?.classList.remove("has-ambilight");
+    }
+    if (state.config) {
+      state.config.ui.cinemaAmbilight = on;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  });
+
+  document.getElementById("swSkipIntroUpNext").addEventListener("click", (e) => {
+    const sw = e.currentTarget;
+    const on = sw.classList.toggle("on");
+    sw.setAttribute("aria-checked", String(on));
+    if (!on) {
+      const skipBtn = document.getElementById("btnSkipIntro");
+      if (skipBtn) skipBtn.hidden = true;
+      cancelUpNextCountdown(false);
+    }
+    if (state.config) {
+      state.config.ui.skipIntroAndUpNext = on;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  });
+
+  document.getElementById("swCollectStubs").addEventListener("click", (e) => {
+    const sw = e.currentTarget;
+    const on = sw.classList.toggle("on");
+    sw.setAttribute("aria-checked", String(on));
+    if (state.config) {
+      state.config.ui.collectTicketStubs = on;
       invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
     }
   });
@@ -4762,6 +5772,8 @@ async function boot() {
     }
     hydrateSettingsForm(cfg);
     renderFinderWatchlist();
+    renderTicketStubs();
+    startAmbilightPoller();
 
     const tasks = [];
     if (cfg.servers.jellyfinUrl && cfg.servers.jellyfinToken && cfg.servers.jellyfinUserId) {

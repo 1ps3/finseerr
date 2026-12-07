@@ -138,7 +138,7 @@
           </section>
         </div>
 
-        <!-- FIND A MOVIE (Steam-Style Tag Matcher: Match / Must / Exclude Genres + Strict Era & Rating Rules) -->
+        <!-- FIND A MOVIE (Matcher | 8-Movie Showdown Bracket | Time Machine Reel | Cinema Ticket Stubs) -->
         <div class="ui-stack fs-fill-pane" data-pane="finder" hidden>
           <section class="ui-card fs-reactive-card" id="finderCard">
             <div class="ui-card-head">
@@ -147,6 +147,12 @@
                 <span class="ui-subtag" id="finderThresholdTag">0 TAGS SELECTED · SURPRISE ROLL</span>
               </div>
               <div class="fs-toolbar">
+                <div class="ui-seg-group" id="finderModeSeg" data-pill-key="finder-mode">
+                  <button type="button" class="ui-seg-btn active" data-mode="matcher">Matcher</button>
+                  <button type="button" class="ui-seg-btn" data-mode="bracket">Showdown (8)</button>
+                  <button type="button" class="ui-seg-btn" data-mode="timemachine">Time Machine</button>
+                  <button type="button" class="ui-seg-btn" data-mode="stubs">Ticket Stubs</button>
+                </div>
                 <div class="ui-seg-group" id="finderScopeSeg" data-pill-key="finder-scope">
                   <button type="button" class="ui-seg-btn active" data-scope="all">All</button>
                   <button type="button" class="ui-seg-btn" data-scope="download">To Download</button>
@@ -159,7 +165,8 @@
 
             <div class="fs-card-scroll" id="finderScroll">
               <div class="fs-finder-layout">
-                <div class="fs-finder-tags-box">
+                <!-- Shared Tag & Strict-Rule Matrix (used by Matcher & 8-Movie Showdown Bracket) -->
+                <div class="fs-finder-tags-box" id="finderTagsBox">
                   <div class="fs-finder-tags-head">
                     <span class="ui-field-label">Genres — 1 click: Match (≥50% pool) · 2 clicks: ★ Must contain · Right-click: ✕ Exclude</span>
                     <span class="ui-subtag" id="finderHistoryTag">0 ROLLED</span>
@@ -174,11 +181,57 @@
                   <div class="fs-finder-tags-grid" id="finderRulesGrid"></div>
                 </div>
 
+                <!-- Sub-Mode 1: Random Matcher Result -->
                 <div class="fs-finder-result-host" id="finderResultHost">
                   <div class="fs-finder-empty">
                     <div class="ui-card-title">Steam-Style Movie Recommender</div>
                     <div class="ui-row-desc">Click genres once for your <strong>≥50% Match</strong> pool, click twice to lock a <strong>★ Must</strong> genre (or right-click to <strong>✕ Exclude</strong>), add any strict <strong>Era / 7.5+</strong> filters, and roll!</div>
                   </div>
+                </div>
+
+                <!-- Sub-Mode 2: 8-Movie Showdown Bracket -->
+                <div class="fs-bracket-host" id="finderBracketHost" hidden>
+                  <div class="fs-finder-empty">
+                    <div class="ui-card-title">8-Movie Showdown Bracket</div>
+                    <div class="ui-row-desc">Set your genres or rules above (or leave empty for a pure surprise tournament), then click <strong>Start 8-Movie Showdown</strong> to settle movie night head-to-head!</div>
+                    <button type="button" class="ui-btn is-accent" id="btnStartBracketInline" style="margin-top: 6px;">Start 8-Movie Showdown</button>
+                  </div>
+                </div>
+
+                <!-- Sub-Mode 3: Time Machine Endless Era Trailer Reel -->
+                <div class="fs-timemachine-host" id="finderTimeMachineHost" hidden>
+                  <div class="fs-finder-tags-box">
+                    <div class="fs-finder-tags-head">
+                      <span class="ui-field-label">Pick a Cinema Era or Exact Year for an Endless 1080p Theatrical Trailer Reel</span>
+                      <span class="ui-subtag" id="tmYearBadge">YEAR 1999</span>
+                    </div>
+                    <div class="fs-finder-tags-grid" id="tmDecadePresets">
+                      <button type="button" class="fs-tag-chip" data-tm-year="1984">80s Classic (1984)</button>
+                      <button type="button" class="fs-tag-chip" data-tm-year="1994">Golden 90s (1994)</button>
+                      <button type="button" class="fs-tag-chip is-match" data-tm-year="1999">Peak 1999</button>
+                      <button type="button" class="fs-tag-chip" data-tm-year="2007">2000s (2007)</button>
+                      <button type="button" class="fs-tag-chip" data-tm-year="2014">2010s (2014)</button>
+                      <button type="button" class="fs-tag-chip" data-tm-year="2024">Modern (2024)</button>
+                    </div>
+                    <div class="ui-field-row" style="margin-top: 4px;">
+                      <span class="ui-field-label">Exact Year Dial</span>
+                      <span class="ui-readout" id="tmYearReadout">1999</span>
+                    </div>
+                    <input type="range" class="ui-slider fs-full-width-slider" id="tmYearSlider" min="1975" max="2026" step="1" value="1999" data-reset-value="1999" />
+                    <div class="fs-toolbar" style="justify-content: space-between; margin-top: 6px;">
+                      <span class="ui-row-desc">While trailers roll, click Watch Now, Download, or + Watchlist right from the Inspector dock.</span>
+                      <button type="button" class="ui-btn is-accent" id="btnLaunchTimeMachine">▶ Launch Time Machine Reel</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Sub-Mode 4: Cinema Ticket Stubs Scrapbook -->
+                <div class="fs-stubs-host" id="finderStubsHost" hidden>
+                  <div class="fs-detail-sec-head">
+                    <span class="fs-detail-sec-title">Movie Night Ticket Stubs</span>
+                    <span class="ui-subtag" id="finderStubsCount">0 STUBS</span>
+                  </div>
+                  <div class="fs-stubs-grid" id="finderStubsGrid"></div>
                 </div>
 
                 <div class="fs-detail-section" id="finderWatchlistSection" hidden>
@@ -323,10 +376,53 @@
                     <span class="ui-pill" id="iceCreamTimerPill">Break: 0:00</span>
                     <span class="ui-pill" id="iceCreamEndsPill">Ends at --:--</span>
                   </div>
+                  <div class="fs-icecream-trivia" id="iceCreamTriviaLine" hidden></div>
                   <div class="fs-icecream-actions">
                     <button type="button" class="ui-btn is-accent" id="btnResumeIceCream">▶ Resume Movie</button>
                   </div>
                 </div>
+              </div>
+
+              <!-- Retro Pre-Show Trivia Slide Overlay (toggleable in Settings) -->
+              <div class="fs-trivia-overlay" id="preshowTriviaOverlay" hidden>
+                <div class="fs-trivia-card">
+                  <span class="fs-preshow-kicker" id="triviaKicker">CINEMA TRIVIA</span>
+                  <div class="fs-bumper-rule"></div>
+                  <div class="fs-trivia-body" id="triviaFactText"></div>
+                  <div class="fs-trivia-hint">Click anywhere to continue</div>
+                </div>
+              </div>
+
+              <!-- Double Feature Intermission Overlay -->
+              <div class="fs-double-overlay" id="doubleFeatureOverlay" hidden>
+                <div class="fs-double-card">
+                  <span class="fs-preshow-kicker">DOUBLE FEATURE · INTERMISSION</span>
+                  <div class="fs-bumper-feature-card" style="margin-top: 4px;">
+                    <div class="fs-bumper-poster" id="doubleNextPoster"></div>
+                    <div class="fs-bumper-card-info">
+                      <div class="fs-bumper-movie" id="doubleNextTitle">Late Show</div>
+                      <div class="fs-bumper-meta" id="doubleNextMeta">Starting in 5:00</div>
+                    </div>
+                  </div>
+                  <div class="fs-icecream-actions" style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center;">
+                    <button type="button" class="ui-btn is-accent" id="btnDoubleStartNow">▶ Start Late Show Now</button>
+                    <button type="button" class="ui-btn" id="btnDoubleTrailers">Roll Trailers First</button>
+                    <button type="button" class="ui-btn" id="btnDoubleCancel">Cancel</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Floating Skip Intro Pill (TV Shows — toggleable in Settings) -->
+              <button type="button" class="fs-skip-intro-btn" id="btnSkipIntro" hidden>Skip Intro ⏭</button>
+
+              <!-- Floating Up Next Episode Countdown Card (TV Shows — toggleable in Settings) -->
+              <div class="fs-upnext-card" id="upNextCard" hidden>
+                <div class="fs-upnext-head">
+                  <span class="ui-subtag" id="upNextCountdownTag">NEXT EPISODE IN 10S</span>
+                  <button type="button" class="fs-search-clear" id="btnUpNextCancel" title="Cancel auto-play" aria-label="Cancel auto-play">✕</button>
+                </div>
+                <div class="fs-upnext-title" id="upNextTitle">Next Episode</div>
+                <button type="button" class="ui-btn ui-btn--sm is-accent" id="btnUpNextPlayNow">▶ Play Next Episode</button>
               </div>
 
               <!-- Top In-Video Bar (Title + MPV / Mini Player / Compact Window Controls) -->
@@ -337,9 +433,14 @@
                 </div>
 
                 <div class="fs-video-top-actions">
+                  <!-- Double Feature Queued Indicator -->
+                  <button type="button" class="ui-btn ui-btn--sm fs-feature-only" id="btnDoubleQueuedPill" hidden title="Click to clear queued Double Feature"></button>
                   <!-- Pre-Show Action Buttons (shown inside our own player top bar during Cinema Pre-Show!) -->
                   <button type="button" class="ui-btn ui-btn--sm fs-preshow-only" id="btnPreshowNext">Next Trailer</button>
                   <button type="button" class="ui-btn ui-btn--sm is-accent fs-preshow-only" id="btnPreshowStartMovie">▶ Start Movie</button>
+                  <!-- Time Machine Endless Reel Buttons -->
+                  <button type="button" class="ui-btn ui-btn--sm fs-timemachine-only" id="btnTmNext">Next Trailer</button>
+                  <button type="button" class="ui-btn ui-btn--sm is-accent fs-timemachine-only" id="btnTmExit">Exit Time Machine</button>
                   <!-- Single Detail Trailer Return Button -->
                   <button type="button" class="ui-btn ui-btn--sm fs-single-trailer-only" id="btnTrailerBackToDetail">← Back to Details</button>
                   <!-- Feature Movie MPV Button -->
@@ -617,6 +718,13 @@
                   </div>
                   <button type="button" class="ui-switch on" id="swFeatureBumper" role="switch" aria-checked="true" aria-label="Feature Presentation Bumper"></button>
                 </div>
+                <div class="ui-settings-row fs-subsettings-row">
+                  <div>
+                    <div class="ui-row-title">Pre-Show Trivia Slides</div>
+                    <div class="ui-row-desc">Retro movie facts &amp; box-office cards between trailers</div>
+                  </div>
+                  <button type="button" class="ui-switch on" id="swPreshowTrivia" role="switch" aria-checked="true" aria-label="Pre-Show Trivia Slides"></button>
+                </div>
               </div>
 
               <div class="ui-settings-row">
@@ -634,6 +742,30 @@
                   <span class="ui-readout" id="iceCreamPctReadout">50<span class="ui-unit">%</span></span>
                 </div>
                 <input type="range" class="ui-slider fs-full-width-slider" id="iceCreamPctSlider" min="0" max="100" step="1" value="50" data-reset-value="50" />
+              </div>
+
+              <div class="ui-settings-row">
+                <div>
+                  <div class="ui-row-title">Theater Ambilight</div>
+                  <div class="ui-row-desc">Subtle real-time ambient color wash around the player frame</div>
+                </div>
+                <button type="button" class="ui-switch on" id="swCinemaAmbilight" role="switch" aria-checked="true" aria-label="Theater Ambilight"></button>
+              </div>
+
+              <div class="ui-settings-row">
+                <div>
+                  <div class="ui-row-title">Skip Intro &amp; Up Next</div>
+                  <div class="ui-row-desc">Floating Skip Intro button &amp; Next Episode countdown for series</div>
+                </div>
+                <button type="button" class="ui-switch on" id="swSkipIntroUpNext" role="switch" aria-checked="true" aria-label="Skip Intro and Up Next"></button>
+              </div>
+
+              <div class="ui-settings-row">
+                <div>
+                  <div class="ui-row-title">Cinema Ticket Stubs</div>
+                  <div class="ui-row-desc">Save a virtual ticket stub whenever you finish a movie</div>
+                </div>
+                <button type="button" class="ui-switch on" id="swCollectStubs" role="switch" aria-checked="true" aria-label="Cinema Ticket Stubs"></button>
               </div>
             </section>
 

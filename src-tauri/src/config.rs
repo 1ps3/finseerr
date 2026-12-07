@@ -64,8 +64,31 @@ pub struct WatchlistItem {
     pub media_status: u8,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TicketStub {
+    pub id: String,
+    pub tmdb_id: Option<u64>,
+    pub jellyfin_media_id: Option<String>,
+    pub title: String,
+    pub year: Option<String>,
+    pub poster_url: Option<String>,
+    pub accent_color: Option<String>,
+    pub watched_date: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub runtime_minutes: Option<u32>,
+    pub screen_number: u32,
+    pub user_rating: u8,
+    pub note: String,
+}
+
 fn default_audio_language() -> String {
     "eng".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,9 +105,18 @@ pub struct UiPrefs {
     /// 0 = Manual (play trailers until user presses Start Movie); 1..=10 = auto-start after N trailers
     pub trailer_auto_start_count: u32,
     pub feature_bumper: bool,
+    #[serde(default = "default_true")]
+    pub preshow_trivia_slides: bool,
     pub ice_cream_break: bool,
     pub ice_cream_break_percent: u32,
+    #[serde(default = "default_true")]
+    pub cinema_ambilight: bool,
+    #[serde(default = "default_true")]
+    pub skip_intro_and_up_next: bool,
+    #[serde(default = "default_true")]
+    pub collect_ticket_stubs: bool,
     pub watchlist: Vec<WatchlistItem>,
+    pub ticket_stubs: Vec<TicketStub>,
     pub full_bounds: WindowBounds,
     pub compact_bounds: WindowBounds,
 }
@@ -101,9 +133,14 @@ impl Default for UiPrefs {
             watch_trailers: false,
             trailer_auto_start_count: 3,
             feature_bumper: true,
+            preshow_trivia_slides: true,
             ice_cream_break: false,
             ice_cream_break_percent: 50,
+            cinema_ambilight: true,
+            skip_intro_and_up_next: true,
+            collect_ticket_stubs: true,
             watchlist: Vec::new(),
+            ticket_stubs: Vec::new(),
             full_bounds: WindowBounds::default(),
             compact_bounds: WindowBounds::default(),
         }

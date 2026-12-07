@@ -64,6 +64,7 @@ pub struct SeerrMediaDetail {
     pub trailers: Vec<SeerrVideo>,
     pub cast: Vec<SeerrCastMember>,
     pub recommendations: Vec<SeerrMediaItem>,
+    pub trivia_facts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -839,6 +840,51 @@ pub async fn get_media_detail(
         }
     }
 
+    // Synthesize authentic cinema trivia / production facts from TMDB metadata
+    let mut trivia_facts = Vec::new();
+    if let Some(ref tl) = tagline {
+        trivia_facts.push(format!("“{tl}”"));
+    }
+    if !directors.is_empty() {
+        let role = if kind == "tv" { "Created by" } else { "Directed by" };
+        trivia_facts.push(format!("{role} {}", directors.join(" & ")));
+    }
+    if let Some(rev) = d.get("revenue").and_then(|x| x.as_u64()).filter(|r| *r >= 1_000_000) {
+        let bud = d.get("budget").and_then(|x| x.as_u64()).filter(|b| *b >= 500_000);
+        let fmt_m = |n: u64| -> String {
+            if n >= 1_000_000_000 {
+                format!("${:.2}B", (n as f64) / 1_000_000_000.0)
+            } else {
+                format!("${:.0}M", (n as f64) / 1_000_000.0)
+            }
+        };
+        if let Some(b) = bud {
+            trivia_facts.push(format!(
+                "Worldwide Box Office: {} (on a {} production budget)",
+                fmt_m(rev),
+                fmt_m(b)
+            ));
+        } else {
+            trivia_facts.push(format!("Worldwide Box Office: {}", fmt_m(rev)));
+        }
+    } else if let Some(b) = d.get("budget").and_then(|x| x.as_u64()).filter(|b| *b >= 1_000_000) {
+        trivia_facts.push(format!("Production Budget: ${:.0}M", (b as f64) / 1_000_000.0));
+    }
+    if !studios.is_empty() {
+        trivia_facts.push(format!("Produced by {}", studios.join(" · ")));
+    }
+    if cast.len() >= 2 {
+        let stars: Vec<&str> = cast.iter().take(3).map(|c| c.name.as_str()).collect();
+        trivia_facts.push(format!("Starring {}", stars.join(", ")));
+    }
+    if let Some(r) = rating.filter(|v| *v > 0.0) {
+        if let Some(ref y) = year {
+            if !y.is_empty() {
+                trivia_facts.push(format!("Released in {y} · Audience Score ★ {r:.1} / 10"));
+            }
+        }
+    }
+
     Ok(SeerrMediaDetail {
         tmdb_id,
         media_type: kind.to_string(),
@@ -860,6 +906,7 @@ pub async fn get_media_detail(
         trailers,
         cast,
         recommendations,
+        trivia_facts,
     })
 }
 
@@ -1634,6 +1681,61 @@ pub async fn find_random_movie_by_tags(
         trailer_url,
         trailer_fallback_keys,
     })
+}
+
+/// Deals up to `count` (default 8) unique movies matching the user's exact Match/Must/Exclude/Era/7.5+
+/// rules for the head-to-head Showdown Bracket mini-game.
+#[allow(clippy::too_many_arguments)]
+pub async fn find_movie_bracket_by_tags(
+    client: &Client,
+    cfg: &ServerConfig,
+    match_genres: &[String],
+    must_genres: &[String],
+    exclude_genres: &[String],
+    must_eras: &[String],
+    must_acclaimed: bool,
+    scope: &str,
+    count: usize,
+    library_candidates: Vec<crate::jellyfin::LibraryFinderCandidate>,
+    tmdb_map: &std::collections::HashMap<String, String>,
+) -> Result<Vec<RandomMovieMatch>, String> {
+    let target = count.clamp(2, 8);
+    let mut picked = Vec::with_capacity(target);
+    let mut exclude_keys: Vec<String> = Vec::new();
+
+    for _ in 0..target {
+        match find_random_movie_by_tags(
+            client,
+            cfg,
+            match_genres,
+            must_genres,
+            exclude_genres,
+            must_eras,
+            must_acclaimed,
+            scope,
+            &exclude_keys,
+            library_candidates.clone(),
+            tmdb_map,
+        )
+        .await
+        {
+            Ok(m) => {
+                let k = if let Some(tid) = m.tmdb_id {
+                    format!("tmdb:{tid}")
+                } else {
+                    format!("jf:{}", m.jellyfin_media_id.as_deref().unwrap_or(&m.title))
+                };
+                exclude_keys.push(k);
+                picked.push(m);
+            }
+            Err(_) => break,
+        }
+    }
+
+    if picked.len() < 2 {
+        return Err("Not enough movies matched those strict rules to build a Showdown Bracket — try loosening a ★ Must filter!".to_string());
+    }
+    Ok(picked)
 }
 
 pub async fn create_request(

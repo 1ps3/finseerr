@@ -127,9 +127,14 @@ async fn update_ui_prefs(
     cfg.ui.watch_trailers = prefs.watch_trailers;
     cfg.ui.trailer_auto_start_count = prefs.trailer_auto_start_count.min(10);
     cfg.ui.feature_bumper = prefs.feature_bumper;
+    cfg.ui.preshow_trivia_slides = prefs.preshow_trivia_slides;
     cfg.ui.ice_cream_break = prefs.ice_cream_break;
     cfg.ui.ice_cream_break_percent = prefs.ice_cream_break_percent.min(100);
+    cfg.ui.cinema_ambilight = prefs.cinema_ambilight;
+    cfg.ui.skip_intro_and_up_next = prefs.skip_intro_and_up_next;
+    cfg.ui.collect_ticket_stubs = prefs.collect_ticket_stubs;
     cfg.ui.watchlist = prefs.watchlist;
+    cfg.ui.ticket_stubs = prefs.ticket_stubs;
     let out = cfg.ui.clone();
     drop(cfg);
     schedule_debounced_config_save(app, Arc::clone(&state.config));
@@ -760,6 +765,37 @@ async fn find_random_movie(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn find_movie_bracket(
+    state: State<'_, AppState>,
+    match_genres: Vec<String>,
+    must_genres: Vec<String>,
+    exclude_genres: Vec<String>,
+    must_eras: Vec<String>,
+    must_acclaimed: bool,
+    scope: String,
+    count: Option<usize>,
+) -> Result<Vec<seerr::RandomMovieMatch>, String> {
+    let servers = state.config.lock().await.servers.clone();
+    let (lib_candidates, tmdb_map) =
+        jellyfin::get_library_finder_candidates(&state.http, &servers).await;
+    seerr::find_movie_bracket_by_tags(
+        &state.http,
+        &servers,
+        &match_genres,
+        &must_genres,
+        &exclude_genres,
+        &must_eras,
+        must_acclaimed,
+        &scope,
+        count.unwrap_or(8).clamp(2, 8),
+        lib_candidates,
+        &tmdb_map,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn install_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -937,6 +973,7 @@ pub fn run() {
             get_cinema_trailers,
             resolve_cinema_trailer,
             find_random_movie,
+            find_movie_bracket,
             install_app_update,
         ])
         .run(tauri::generate_context!())

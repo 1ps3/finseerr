@@ -131,11 +131,23 @@ pub struct ChapterMarker {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NextEpisodeInfo {
+    pub id: String,
+    pub title: String,
+    pub season_number: Option<u32>,
+    pub episode_number: Option<u32>,
+    pub poster_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlaybackInfo {
     pub item_id: String,
     pub title: String,
     pub subtitle: String,
     pub media_type: String,
+    pub year: Option<u32>,
+    pub tmdb_id: Option<u64>,
     pub stream_url: String,
     pub is_hls: bool,
     pub direct_url: String,
@@ -152,6 +164,10 @@ pub struct PlaybackInfo {
     pub chapters: Vec<ChapterMarker>,
     pub selected_audio_index: Option<u32>,
     pub selected_subtitle_index: Option<i32>,
+    pub intro_start_seconds: Option<f64>,
+    pub intro_end_seconds: Option<f64>,
+    pub credits_start_seconds: Option<f64>,
+    pub next_episode: Option<NextEpisodeInfo>,
 }
 
 fn parse_item(base: &str, token: &str, v: &Value) -> Option<MediaItem> {
@@ -1317,11 +1333,94 @@ pub async fn get_playback_info(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    // Detect Intro / Credits windows from Jellyfin Chapters AND optional Jellyfin 10.10+ MediaSegments
+    let mut intro_start_seconds: Option<f64> = None;
+    let mut intro_end_seconds: Option<f64> = None;
+    let mut credits_start_seconds: Option<f64> = None;
+
+    for (i, ch) in chapters.iter().enumerate() {
+        let low = ch.name.trim().to_ascii_lowercase();
+        let next_start = chapters
+            .get(i + 1)
+            .map(|c| c.start_seconds)
+            .unwrap_or(runtime_seconds);
+        let is_intro = low == "intro"
+            || low == "opening"
+            || low == "op"
+            || low.contains("opening credits")
+            || low.contains("opening theme")
+            || low.contains("title sequence")
+            || low.starts_with("intro ");
+        if is_intro && intro_start_seconds.is_none() && next_start > ch.start_seconds + 8.0 && (next_start - ch.start_seconds) <= 210.0 {
+            intro_start_seconds = Some(ch.start_seconds);
+            intro_end_seconds = Some(next_start);
+        }
+        let is_credits = low == "credits"
+            || low == "outro"
+            || low == "ed"
+            || low.contains("end credits")
+            || low.contains("closing credits")
+            || low.contains("ending theme");
+        if is_credits && ch.start_seconds > runtime_seconds * 0.65 && credits_start_seconds.is_none() {
+            credits_start_seconds = Some(ch.start_seconds);
+        }
+    }
+
+    // Optional Jellyfin 10.10+ MediaSegments lookup (silently ignored on older servers)
+    if intro_start_seconds.is_none() || credits_start_seconds.is_none() {
+        if let Ok(seg_resp) = client
+            .get(format!("{base}/MediaSegments/{}", parsed.id))
+            .header("Authorization", auth_header(Some(token)))
+            .send()
+            .await
+        {
+            if seg_resp.status().is_success() {
+                if let Ok(seg_val) = seg_resp.json::<Value>().await {
+                    if let Some(arr) = seg_val.get("Items").and_then(|a| a.as_array()) {
+                        for seg in arr {
+                            let stype = seg.get("Type").and_then(|x| x.as_str()).unwrap_or("");
+                            let st = seg.get("StartTicks").and_then(|x| x.as_u64()).unwrap_or(0) as f64 / 10_000_000.0;
+                            let en = seg.get("EndTicks").and_then(|x| x.as_u64()).unwrap_or(0) as f64 / 10_000_000.0;
+                            if stype.eq_ignore_ascii_case("Intro") && en > st + 5.0 {
+                                intro_start_seconds = Some(st);
+                                intro_end_seconds = Some(en);
+                            } else if stype.eq_ignore_ascii_case("Outro") && st > 30.0 {
+                                credits_start_seconds = Some(st);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // If playing an Episode, resolve the immediate Next Episode in the same series for Up Next countdown
+    let mut next_episode: Option<NextEpisodeInfo> = None;
+    if parsed.media_type == "episode" {
+        if let Some(ref sid) = parsed.series_id {
+            if let Ok(eps) = get_series_episodes(client, cfg, sid).await {
+                if let Some(pos) = eps.iter().position(|e| e.id == parsed.id) {
+                    if let Some(nxt) = eps.get(pos + 1) {
+                        next_episode = Some(NextEpisodeInfo {
+                            id: nxt.id.clone(),
+                            title: nxt.title.clone(),
+                            season_number: nxt.season_number,
+                            episode_number: nxt.episode_number,
+                            poster_url: nxt.poster_url.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     Ok(PlaybackInfo {
         item_id: parsed.id,
         title: parsed.title,
         subtitle: parsed.subtitle,
         media_type: parsed.media_type,
+        year: parsed.year,
+        tmdb_id: parsed.tmdb_id,
         stream_url,
         is_hls,
         direct_url,
@@ -1338,6 +1437,10 @@ pub async fn get_playback_info(
         chapters,
         selected_audio_index,
         selected_subtitle_index,
+        intro_start_seconds,
+        intro_end_seconds,
+        credits_start_seconds,
+        next_episode,
     })
 }
 
