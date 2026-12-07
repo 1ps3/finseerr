@@ -95,18 +95,17 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  width: 220px;
+  width: 228px;
   height: 26px;
   border-radius: 7px;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   background: var(--bg-input, rgba(0, 0, 0, 0.26));
   padding: 0 24px 0 26px;
-  transition: border-color 140ms ease, background-color 140ms ease, width 160ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .fs-search-box:focus-within {
   border-color: var(--border-strong, rgba(255, 255, 255, 0.28));
-  width: 256px;
 }
 
 .fs-search-ico {

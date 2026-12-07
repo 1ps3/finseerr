@@ -67,6 +67,11 @@
                 <span class="ui-subtag" id="libraryCountTag">NOT CONNECTED</span>
               </div>
               <div class="fs-toolbar">
+                <div class="ui-seg-group" id="libraryFilterSeg" data-pill-key="library-filter">
+                  <button type="button" class="ui-seg-btn active" data-filter="all">All</button>
+                  <button type="button" class="ui-seg-btn" data-filter="movie">Movies</button>
+                  <button type="button" class="ui-seg-btn" data-filter="tv">Series</button>
+                </div>
                 <div class="fs-search-box">
                   <svg class="fs-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
                     <circle cx="7" cy="7" r="4.6" />
@@ -78,11 +83,6 @@
                       <path d="M4 4l8 8M12 4l-8 8" />
                     </svg>
                   </button>
-                </div>
-                <div class="ui-seg-group" id="libraryFilterSeg" data-pill-key="library-filter">
-                  <button type="button" class="ui-seg-btn active" data-filter="all">All</button>
-                  <button type="button" class="ui-seg-btn" data-filter="movie">Movies</button>
-                  <button type="button" class="ui-seg-btn" data-filter="tv">Series</button>
                 </div>
                 <button type="button" class="ui-btn" id="btnRefreshLibrary">Refresh</button>
               </div>
@@ -106,6 +106,12 @@
                 <span class="ui-subtag" id="discoverTag">TRENDING · TMDB MATCHED</span>
               </div>
               <div class="fs-toolbar">
+                <div class="ui-seg-group" id="discoverCatSeg" data-pill-key="discover-cat">
+                  <button type="button" class="ui-seg-btn active" data-cat="trending">Trending</button>
+                  <button type="button" class="ui-seg-btn" data-cat="movies">Movies</button>
+                  <button type="button" class="ui-seg-btn" data-cat="tv">Series</button>
+                  <button type="button" class="ui-seg-btn" data-cat="upcoming">Upcoming</button>
+                </div>
                 <div class="fs-search-box">
                   <svg class="fs-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
                     <circle cx="7" cy="7" r="4.6" />
@@ -117,12 +123,6 @@
                       <path d="M4 4l8 8M12 4l-8 8" />
                     </svg>
                   </button>
-                </div>
-                <div class="ui-seg-group" id="discoverCatSeg" data-pill-key="discover-cat">
-                  <button type="button" class="ui-seg-btn active" data-cat="trending">Trending</button>
-                  <button type="button" class="ui-seg-btn" data-cat="movies">Movies</button>
-                  <button type="button" class="ui-seg-btn" data-cat="tv">Series</button>
-                  <button type="button" class="ui-seg-btn" data-cat="upcoming">Upcoming</button>
                 </div>
                 <button type="button" class="ui-btn" id="btnRefreshDiscover">Refresh</button>
               </div>
