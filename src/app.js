@@ -3796,6 +3796,12 @@ function hydrateSettingsForm(cfg) {
   document.getElementById("inpSeerrKey").value = cfg.servers.seerrApiKey || "";
   document.getElementById("inpMpvPath").value = cfg.servers.mpvPath || "mpv";
 
+  const selLang = document.getElementById("selDefaultAudioLang");
+  if (selLang) {
+    selLang.value = cfg.ui.defaultAudioLanguage || "eng";
+    if (!selLang.value) selLang.value = "eng";
+  }
+
   const swTrailers = document.getElementById("swWatchTrailers");
   const trailersOn = !!cfg.ui.watchTrailers;
   swTrailers.classList.toggle("on", trailersOn);
@@ -4498,6 +4504,14 @@ async function boot() {
       },
       { pendingLabel: "SAVING…", okLabel: "SAVED ✓" }
     );
+  });
+
+  document.getElementById("selDefaultAudioLang").addEventListener("change", (e) => {
+    const val = e.currentTarget.value || "eng";
+    if (state.config) {
+      state.config.ui.defaultAudioLanguage = val;
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
   });
 
   document.getElementById("swWatchTrailers").addEventListener("click", (e) => {

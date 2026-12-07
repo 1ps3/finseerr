@@ -780,6 +780,65 @@ pub async fn get_series_episodes(
     Ok(out)
 }
 
+fn stream_matches_pref_language(
+    pref_code: &str,
+    raw_lang_code: &str,
+    display_lang_low: &str,
+    label_low: &str,
+) -> bool {
+    let pref = pref_code.trim().to_ascii_lowercase();
+    let code = raw_lang_code.trim();
+    let (codes, names): (&[&str], &[&str]) = match pref.as_str() {
+        "jpn" => (&["jpn", "ja", "ja-jp"], &["japanese", "日本語"]),
+        "spa" => (
+            &["spa", "es", "es-419", "es-es", "es-mx"],
+            &["spanish", "español", "espanol", "castellano"],
+        ),
+        "fra" => (
+            &["fra", "fre", "fr", "fr-fr", "fr-ca"],
+            &["french", "français", "francais"],
+        ),
+        "deu" => (&["deu", "ger", "de", "de-de"], &["german", "deutsch"]),
+        "ita" => (&["ita", "it", "it-it"], &["italian", "italiano"]),
+        "por" => (
+            &["por", "pt", "pt-br", "pt-pt"],
+            &["portuguese", "português", "portugues"],
+        ),
+        "kor" => (&["kor", "ko", "ko-kr"], &["korean", "한국어"]),
+        "zho" => (
+            &["zho", "chi", "cmn", "yue", "zh", "zh-cn", "zh-tw", "zh-hk"],
+            &["chinese", "mandarin", "cantonese"],
+        ),
+        "hin" => (&["hin", "hi", "hi-in"], &["hindi"]),
+        "rus" => (&["rus", "ru", "ru-ru"], &["russian", "русский"]),
+        "ara" => (&["ara", "ar"], &["arabic"]),
+        "pol" => (&["pol", "pl", "pl-pl"], &["polish", "polski"]),
+        "nld" => (&["nld", "dut", "nl", "nl-nl"], &["dutch", "nederlands"]),
+        "swe" => (&["swe", "sv", "sv-se"], &["swedish", "svenska"]),
+        "nor" => (
+            &["nor", "nob", "nno", "no", "nb", "nn"],
+            &["norwegian", "norsk"],
+        ),
+        "dan" => (&["dan", "da", "da-dk"], &["danish", "dansk"]),
+        "fin" => (&["fin", "fi", "fi-fi"], &["finnish", "suomi"]),
+        "tur" => (&["tur", "tr", "tr-tr"], &["turkish", "türkçe", "turkce"]),
+        "tha" => (&["tha", "th", "th-th"], &["thai"]),
+        "vie" => (&["vie", "vi", "vi-vn"], &["vietnamese"]),
+        _ => (
+            &["eng", "en", "en-us", "en-gb", "en-au", "en-ca"],
+            &["english"],
+        ),
+    };
+
+    if codes.iter().any(|c| *c == code) {
+        return true;
+    }
+    names
+        .iter()
+        .any(|n| display_lang_low.contains(n) || label_low.starts_with(n))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn get_playback_info(
     client: &Client,
     cfg: &ServerConfig,
@@ -788,6 +847,7 @@ pub async fn get_playback_info(
     audio_stream_index: Option<u32>,
     burn_subtitle_index: Option<u32>,
     force_transcode: bool,
+    preferred_audio_lang: &str,
 ) -> Result<PlaybackInfo, String> {
     let base = normalize_base_url(&cfg.jellyfin_url);
     let token = cfg.jellyfin_token.trim();
@@ -836,6 +896,7 @@ pub async fn get_playback_info(
                         audio_stream_index,
                         burn_subtitle_index,
                         force_transcode,
+                        preferred_audio_lang,
                     ))
                     .await;
                 }
@@ -851,6 +912,7 @@ pub async fn get_playback_info(
                 audio_stream_index,
                 burn_subtitle_index,
                 force_transcode,
+                preferred_audio_lang,
             ))
             .await;
         }
@@ -867,11 +929,24 @@ pub async fn get_playback_info(
         .and_then(|m| m.as_array())
         .and_then(|a| a.first());
 
+    let norm_pref = {
+        let trimmed = preferred_audio_lang.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            "eng".to_string()
+        } else {
+            trimmed
+        }
+    };
+
     let mut audio_tracks = Vec::new();
     let mut subtitle_tracks = Vec::new();
     let mut file_default_audio_idx: Option<u32> = None;
+    let mut pref_audio_idx: Option<u32> = None;
+    let mut pref_orig_audio_idx: Option<u32> = None;
+    let mut pref_any_audio_idx: Option<u32> = None;
     let mut english_audio_idx: Option<u32> = None;
     let mut english_orig_audio_idx: Option<u32> = None;
+    let mut pref_forced_sub_idx: Option<i32> = None;
     let mut default_sub_idx: Option<i32> = None;
 
     if let Some(streams) = raw_source
@@ -918,10 +993,28 @@ pub async fn get_playback_info(
                 }
                 let label_low = label.to_ascii_lowercase();
                 let lang_low = lang.to_ascii_lowercase();
-                let is_english = matches!(raw_lang_code.as_str(), "eng" | "en" | "en-us" | "en-gb")
-                    || lang_low.contains("english")
-                    || label_low.starts_with("english");
-                if is_english && !label_low.contains("commentary") && !label_low.contains("descriptive") {
+                let is_clean_main =
+                    !label_low.contains("commentary") && !label_low.contains("descriptive");
+
+                if norm_pref != "original"
+                    && stream_matches_pref_language(&norm_pref, &raw_lang_code, &lang_low, &label_low)
+                {
+                    if pref_any_audio_idx.is_none() {
+                        pref_any_audio_idx = Some(idx);
+                    }
+                    if is_clean_main {
+                        if pref_audio_idx.is_none() {
+                            pref_audio_idx = Some(idx);
+                        }
+                        if label_low.contains("original") && pref_orig_audio_idx.is_none() {
+                            pref_orig_audio_idx = Some(idx);
+                        }
+                    }
+                }
+
+                if stream_matches_pref_language("eng", &raw_lang_code, &lang_low, &label_low)
+                    && is_clean_main
+                {
                     if english_audio_idx.is_none() {
                         english_audio_idx = Some(idx);
                     }
@@ -929,6 +1022,7 @@ pub async fn get_playback_info(
                         english_orig_audio_idx = Some(idx);
                     }
                 }
+
                 audio_tracks.push(AudioTrack {
                     index: idx,
                     label,
@@ -949,8 +1043,18 @@ pub async fn get_playback_info(
                 } else {
                     lang.clone()
                 };
-                if is_forced && is_text && default_sub_idx.is_none() {
-                    default_sub_idx = Some(idx as i32);
+                let label_low = label.to_ascii_lowercase();
+                let lang_low = lang.to_ascii_lowercase();
+                if is_forced && is_text {
+                    if default_sub_idx.is_none() {
+                        default_sub_idx = Some(idx as i32);
+                    }
+                    if norm_pref != "original"
+                        && pref_forced_sub_idx.is_none()
+                        && stream_matches_pref_language(&norm_pref, &raw_lang_code, &lang_low, &label_low)
+                    {
+                        pref_forced_sub_idx = Some(idx as i32);
+                    }
                 }
                 subtitle_tracks.push(SubtitleTrack {
                     index: idx,
@@ -966,15 +1070,27 @@ pub async fn get_playback_info(
     }
 
     // Resolve which audio stream to play:
-    // 1. Explicit user choice (`audio_stream_index`), else
-    // 2. English Original / English track (prevents foreign-default MKVs from playing dubbed audio), else
-    // 3. File's default audio stream, else first audio stream.
-    let selected_audio_index = audio_stream_index
-        .or(english_orig_audio_idx)
-        .or(english_audio_idx)
-        .or(file_default_audio_idx)
-        .or_else(|| audio_tracks.first().map(|a| a.index));
-    let selected_subtitle_index = burn_subtitle_index.map(|i| i as i32).or(default_sub_idx);
+    // 1. Explicit user track selection (`audio_stream_index`)
+    // 2. User's configured Default Audio Language in Settings (defaults to English `"eng"`; `"original"` skips to file default)
+    // 3. Fallback to English Original / English -> File Default -> First Audio Stream.
+    let selected_audio_index = if norm_pref == "original" {
+        audio_stream_index
+            .or(file_default_audio_idx)
+            .or_else(|| audio_tracks.first().map(|a| a.index))
+    } else {
+        audio_stream_index
+            .or(pref_orig_audio_idx)
+            .or(pref_audio_idx)
+            .or(pref_any_audio_idx)
+            .or(file_default_audio_idx)
+            .or(english_orig_audio_idx)
+            .or(english_audio_idx)
+            .or_else(|| audio_tracks.first().map(|a| a.index))
+    };
+    let selected_subtitle_index = burn_subtitle_index
+        .map(|i| i as i32)
+        .or(pref_forced_sub_idx)
+        .or(default_sub_idx);
 
     // If the file has multiple audio tracks and we picked a non-first/non-default track,
     // we MUST use HLS/remux so FFmpeg selects that exact AudioStreamIndex (HTML5 <video> static=true ignores track index!).

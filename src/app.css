@@ -371,16 +371,26 @@
 
 .fs-progress-track {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 3px;
-  background: rgba(0, 0, 0, 0.55);
+  left: 8px;
+  right: 8px;
+  bottom: 7px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: rgba(14, 16, 22, 0.68);
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.72),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .fs-progress-fill {
   height: 100%;
-  background: var(--accent, #22c55e);
+  min-width: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.42);
 }
 
 .fs-media-title {

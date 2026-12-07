@@ -348,7 +348,10 @@ async fn jellyfin_playback_info(
     burn_subtitle_index: Option<u32>,
     force_transcode: Option<bool>,
 ) -> Result<jellyfin::PlaybackInfo, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let (servers, pref_lang) = {
+        let cfg = state.config.lock().await;
+        (cfg.servers.clone(), cfg.ui.default_audio_language.clone())
+    };
     jellyfin::get_playback_info(
         &state.http,
         &servers,
@@ -357,6 +360,7 @@ async fn jellyfin_playback_info(
         audio_stream_index,
         burn_subtitle_index,
         force_transcode.unwrap_or(false),
+        &pref_lang,
     )
     .await
 }
@@ -468,8 +472,11 @@ async fn open_in_mpv(
     title: String,
     start_seconds: f64,
 ) -> Result<(), String> {
-    let mpv_path = state.config.lock().await.servers.mpv_path.clone();
-    player::launch_mpv(&mpv_path, &stream_url, &title, start_seconds)
+    let (mpv_path, pref_lang) = {
+        let cfg = state.config.lock().await;
+        (cfg.servers.mpv_path.clone(), cfg.ui.default_audio_language.clone())
+    };
+    player::launch_mpv(&mpv_path, &stream_url, &title, start_seconds, &pref_lang)
 }
 
 // ============================================================================

@@ -64,12 +64,18 @@ pub struct WatchlistItem {
     pub media_status: u8,
 }
 
+fn default_audio_language() -> String {
+    "eng".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiPrefs {
     pub theme: String,
     pub always_on_top: bool,
     pub active_tab: String,
+    #[serde(default = "default_audio_language")]
+    pub default_audio_language: String,
     pub prefer_direct_play: bool,
     pub report_watch_progress: bool,
     pub watch_trailers: bool,
@@ -89,6 +95,7 @@ impl Default for UiPrefs {
             theme: "stealth".to_string(),
             always_on_top: false,
             active_tab: "home".to_string(),
+            default_audio_language: "eng".to_string(),
             prefer_direct_play: true,
             report_watch_progress: true,
             watch_trailers: false,
