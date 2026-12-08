@@ -15,7 +15,10 @@
       <div class="fs-topbar-brand" data-tauri-drag-region>
         <span class="fs-brand-mark" aria-hidden="true"></span>
         <span class="fs-brand-name" data-tauri-drag-region>FinSeerr</span>
-        <span class="fs-status-pill" id="telemetryPill">Setup required</span>
+        <span class="fs-status-pill" id="telemetryPill">
+          <span class="fs-side-dot" id="telemetryDot"></span>
+          <span id="telemetryText">Setup required</span>
+        </span>
       </div>
 
       <!-- Real .ui-seg-group auto-wired to GPU FLIP sliding pill -->
@@ -62,60 +65,25 @@
     </header>
 
     <div class="hi-body">
-      <!-- Left Soft Sidebar (Transparent, zero right border) -->
-      <aside class="hi-sidebar" id="appSidebar" aria-label="Library &amp; Movie Night Navigation">
+      <!-- Contextual Settings Category Sidebar (shown ONLY on Settings view where it earns its space) -->
+      <aside class="hi-sidebar fs-settings-sidebar" id="settingsSidebar" aria-label="Settings Categories">
         <div class="fs-sidebar-groups">
           <div>
-            <div class="hi-eyebrow fs-sidebar-eyebrow">Browse</div>
+            <div class="hi-eyebrow fs-sidebar-eyebrow">Settings</div>
             <div class="fs-sidebar-list">
-              <button type="button" class="hi-nav-item active" data-side-action="lib:all">
-                <span>All Library</span>
-                <span class="ui-readout fs-side-count" id="sideCountLib">0</span>
-              </button>
-              <button type="button" class="hi-nav-item" data-side-action="lib:movie">
-                <span>Movies</span>
-              </button>
-              <button type="button" class="hi-nav-item" data-side-action="lib:tv">
-                <span>TV Series</span>
-              </button>
-              <button type="button" class="hi-nav-item" data-side-action="view:discover">
-                <span>Discover</span>
-              </button>
-              <button type="button" class="hi-nav-item" data-side-action="view:requests">
-                <span>Requests</span>
-                <span class="ui-readout fs-side-count" id="sideCountReq">0</span>
-              </button>
+              <button type="button" class="hi-nav-item active" data-settings-sec="secSetJellyfin">Jellyfin Server</button>
+              <button type="button" class="hi-nav-item" data-settings-sec="secSetSeerr">Seerr Server</button>
+              <button type="button" class="hi-nav-item" data-settings-sec="secSetCinema">Cinema Experience</button>
+              <button type="button" class="hi-nav-item" data-settings-sec="secSetPlayback">Playback &amp; Subtitles</button>
+              <button type="button" class="hi-nav-item" data-settings-sec="secSetAppearance">Appearance &amp; Updates</button>
             </div>
           </div>
-
-          <div>
-            <div class="hi-eyebrow fs-sidebar-eyebrow">Movie Night</div>
-            <div class="fs-sidebar-list">
-              <button type="button" class="hi-nav-item" data-side-action="finder:matcher">
-                <span class="fs-side-dot-label"><span class="fs-side-dot" style="background: var(--glow-cyan);"></span>Matcher</span>
-              </button>
-              <button type="button" class="hi-nav-item" data-side-action="finder:bracket">
-                <span class="fs-side-dot-label"><span class="fs-side-dot" style="background: var(--glow-purple);"></span>Showdown (8)</span>
-              </button>
-              <button type="button" class="hi-nav-item" data-side-action="finder:timemachine">
-                <span class="fs-side-dot-label"><span class="fs-side-dot" style="background: var(--glow-amber);"></span>Time Machine</span>
-              </button>
-              <button type="button" class="hi-nav-item" data-side-action="finder:stubs">
-                <span class="fs-side-dot-label"><span class="fs-side-dot" style="background: var(--glow-green);"></span>Ticket Stubs</span>
-                <span class="ui-readout fs-side-count" id="sideCountStubs">0</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="fs-sidebar-health" id="sidebarServerCard">
-          <span class="fs-sidebar-health-text" id="sidebarServerText">Not connected</span>
-          <span class="fs-side-dot" id="sidebarServerDot"></span>
         </div>
       </aside>
 
-      <!-- Soft Floating Inset Canvas (13px radius, wired to initHumanScroll()) -->
-      <main class="hi-canvas" id="mainWorkspace">
+      <!-- Solid Rounded 13px Canvas Frame (border NEVER masked) + Inner .hi-canvas-scroll Fade Wrapper -->
+      <main class="hi-canvas" id="mainCanvasFrame">
+        <div class="hi-canvas-scroll hi-scroll" id="mainWorkspace">
         <!-- =================================================================
              VIEW 1: JELLYFIN LIBRARY
              ================================================================= -->
@@ -682,7 +650,7 @@
             </div>
 
             <!-- Group 1: Jellyfin Server -->
-            <div class="fs-well-section">
+            <div class="fs-well-section" id="secSetJellyfin">
               <div class="hi-eyebrow">Jellyfin Server</div>
               <form class="hi-well fs-well-form" autocomplete="off" onsubmit="return false">
                 <div class="fs-form-grid">
@@ -714,7 +682,7 @@
             </div>
 
             <!-- Group 2: Seerr / Jellyseerr Server -->
-            <div class="fs-well-section">
+            <div class="fs-well-section" id="secSetSeerr">
               <div class="hi-eyebrow">Seerr / Jellyseerr Server</div>
               <form class="hi-well fs-well-form" autocomplete="off" onsubmit="return false">
                 <div class="fs-form-grid">
@@ -747,7 +715,7 @@
             </div>
 
             <!-- Group 3: Cinema Experience -->
-            <div class="fs-well-section">
+            <div class="fs-well-section" id="secSetCinema">
               <div class="hi-eyebrow">Cinema Experience</div>
               <div class="hi-well">
                 <div class="fs-pref-row">
@@ -832,7 +800,7 @@
             </div>
 
             <!-- Group 4: Playback & Subtitles (with separated .ui-stepper & .ui-color-btn!) -->
-            <div class="fs-well-section">
+            <div class="fs-well-section" id="secSetPlayback">
               <div class="hi-eyebrow">Playback &amp; Subtitles</div>
               <div class="hi-well">
                 <div class="fs-pref-row">
@@ -932,7 +900,7 @@
             </div>
 
             <!-- Group 5: Appearance & Updates -->
-            <div class="fs-well-section">
+            <div class="fs-well-section" id="secSetAppearance">
               <div class="hi-eyebrow">Appearance &amp; Updates</div>
               <div class="hi-well">
                 <div class="fs-pref-row">
@@ -952,6 +920,7 @@
               </div>
             </div>
           </div>
+        </div>
         </div>
       </main>
 

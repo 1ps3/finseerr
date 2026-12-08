@@ -56,18 +56,18 @@ export function attachHumanScroll(el) {
 }
 
 export function initHumanScroll(root = document) {
-  const targets = root.querySelectorAll(".hi-canvas, .hi-scroll");
+  const targets = root.querySelectorAll(".hi-canvas-scroll, .hi-scroll");
   targets.forEach(attachHumanScroll);
 
   // Also refresh fades whenever window resizes or tabs become visible
   window.addEventListener("resize", () => {
-    document.querySelectorAll(".hi-canvas, .hi-scroll").forEach(updateScrollFades);
+    document.querySelectorAll(".hi-canvas-scroll, .hi-scroll").forEach(updateScrollFades);
   });
 }
 
 export function refreshHumanScroll(root = document) {
   requestAnimationFrame(() => {
-    root.querySelectorAll(".hi-canvas, .hi-scroll").forEach(updateScrollFades);
+    root.querySelectorAll(".hi-canvas-scroll, .hi-scroll").forEach(updateScrollFades);
   });
 }
 

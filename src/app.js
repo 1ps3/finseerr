@@ -314,8 +314,7 @@ function statusLabel(mediaStatus, jfId) {
 
 function updateTopbarTelemetry() {
   const pill = document.getElementById("telemetryPill");
-  const sideCard = document.getElementById("sidebarServerCard");
-  const sideText = document.getElementById("sidebarServerText");
+  const textEl = document.getElementById("telemetryText");
   let label = "Setup required";
   if (state.jellyfinConnected && state.seerrConnected) {
     label = "Jellyfin + Seerr online";
@@ -324,21 +323,18 @@ function updateTopbarTelemetry() {
   } else if (state.seerrConnected) {
     label = "Seerr online";
   }
-  if (pill) pill.textContent = label;
-  if (sideText) sideText.textContent = label;
-  if (sideCard) {
-    sideCard.classList.toggle("is-online", state.jellyfinConnected && state.seerrConnected);
-    sideCard.classList.toggle(
+  if (textEl) {
+    textEl.textContent = label;
+  } else if (pill) {
+    pill.textContent = label;
+  }
+  if (pill) {
+    pill.classList.toggle("is-online", state.jellyfinConnected && state.seerrConnected);
+    pill.classList.toggle(
       "is-partial",
       (state.jellyfinConnected || state.seerrConnected) && !(state.jellyfinConnected && state.seerrConnected)
     );
   }
-  const sideLib = document.getElementById("sideCountLib");
-  if (sideLib) sideLib.textContent = String(state.libraryTotal || state.library.length || 0);
-  const sideReq = document.getElementById("sideCountReq");
-  if (sideReq) sideReq.textContent = String(state.requestsTotal || state.requestItems.length || 0);
-  const sideStubs = document.getElementById("sideCountStubs");
-  if (sideStubs) sideStubs.textContent = String(state.config?.ui?.ticketStubs?.length || 0);
 }
 
 function syncPinButtons() {
@@ -632,20 +628,7 @@ function getScrollElForView(_view) {
 }
 
 function syncSidebarNavState() {
-  const view = state.activeView === "detail" ? state.lastListView : state.activeView;
-  let expectedAction = "";
-  if (view === "home") {
-    expectedAction = `lib:${state.libraryFilter || "all"}`;
-  } else if (view === "discover") {
-    expectedAction = "view:discover";
-  } else if (view === "requests") {
-    expectedAction = "view:requests";
-  } else if (view === "finder") {
-    expectedAction = `finder:${state.finder.mode || "matcher"}`;
-  }
-  document.querySelectorAll("#appSidebar [data-side-action]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.sideAction === expectedAction);
-  });
+  // Contextual Settings sidebar highlight is managed by Settings category clicks
 }
 
 function selectView(view, { preserveHistory = false } = {}) {
@@ -2536,11 +2519,11 @@ function createPosterCardElement(raw, source, parentReactiveCard) {
     <div class="fs-poster-box">
       <div class="fs-poster-art">${posterHtml}</div>
       <div class="fs-badge-row">${badgeHtml}${typeTag}</div>
-      ${progressHtml}
     </div>
     <div class="fs-poster-foot">
       <div class="fs-media-title">${esc(item.title)}</div>
       <div class="fs-media-meta"><span>${esc(leftMeta)}</span><span>${esc(rightMeta)}</span></div>
+      ${progressHtml}
     </div>
   `;
 
@@ -5243,35 +5226,21 @@ async function boot() {
     }
   });
 
-  // Topbar .ui-seg-group navigation, Left Soft Sidebar & Detail Back button
+  // Topbar .ui-seg-group navigation, Settings-only Category Sidebar & Detail Back button
   document.querySelectorAll("#mainNav .ui-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => selectView(btn.dataset.view));
   });
 
-  document.querySelectorAll("#appSidebar [data-side-action]").forEach((btn) => {
+  document.querySelectorAll("#settingsSidebar [data-settings-sec]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const act = btn.dataset.sideAction || "";
-      if (act.startsWith("lib:")) {
-        const filter = act.slice(4);
-        selectView("home");
-        if (state.libraryFilter !== filter) {
-          state.libraryFilter = filter;
-          state.librarySearchResults = null;
-          document.getElementById("librarySearchInput").value = "";
-          document.getElementById("btnLibrarySearchClear").hidden = true;
-          document.querySelectorAll("#libraryFilterSeg .ui-seg-btn").forEach((b) => {
-            b.classList.toggle("active", b.dataset.filter === filter);
-          });
-          syncAllSlidingPills(false, document.getElementById("libraryFilterSeg"));
-          loadLibraryPage(true);
-        }
-        syncSidebarNavState();
-      } else if (act.startsWith("view:")) {
-        selectView(act.slice(5));
-      } else if (act.startsWith("finder:")) {
-        selectView("finder");
-        selectFinderMode(act.slice(7));
-        syncAllSlidingPills(false, document.getElementById("finderModeSeg"));
+      document.querySelectorAll("#settingsSidebar [data-settings-sec]").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      const target = document.getElementById(btn.dataset.settingsSec);
+      const sc = document.getElementById("mainWorkspace");
+      if (target && sc) {
+        const top = Math.max(0, target.offsetTop - 20);
+        sc.scrollTo({ top, behavior: "smooth" });
       }
     });
   });

@@ -72,6 +72,16 @@ html.is-snapped body {
   white-space: nowrap;
 }
 
+.fs-status-pill.is-online .fs-side-dot {
+  background: var(--accent-ok);
+  box-shadow: 0 0 7px var(--accent-ok);
+}
+
+.fs-status-pill.is-partial .fs-side-dot {
+  background: var(--accent-warn);
+  box-shadow: 0 0 7px var(--accent-warn);
+}
+
 .fs-topbar-right {
   display: flex;
   align-items: center;
@@ -80,7 +90,15 @@ html.is-snapped body {
   min-width: 190px;
 }
 
-/* Left Soft Sidebar */
+/* Contextual Left Sidebar — hidden on browse views (topbar-only nav); shown ONLY on Settings */
+.fs-settings-sidebar {
+  display: none;
+}
+
+.hi-shell[data-active-view="settings"] .fs-settings-sidebar {
+  display: flex;
+}
+
 .fs-sidebar-groups {
   display: flex;
   flex-direction: column;
@@ -102,17 +120,6 @@ html.is-snapped body {
   color: var(--text-muted);
 }
 
-.hi-nav-item.active .fs-side-count {
-  color: inherit;
-  opacity: 0.78;
-}
-
-.fs-side-dot-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .fs-side-dot {
   width: 7px;
   height: 7px;
@@ -121,40 +128,28 @@ html.is-snapped body {
   flex-shrink: 0;
 }
 
-.fs-sidebar-health {
-  padding: 9px 11px;
-  border-radius: 9px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.fs-sidebar-health-text {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  white-space: nowrap;
+/* Solid Rounded 13px .hi-canvas Frame (NEVER masked!) + Inner .hi-canvas-scroll Fade Wrapper */
+#mainCanvasFrame.hi-canvas {
   overflow: hidden;
-  text-overflow: ellipsis;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
-.fs-sidebar-health.is-online .fs-side-dot {
-  background: var(--accent-ok);
-  box-shadow: 0 0 8px var(--accent-ok);
+.hi-canvas-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 24px 28px 34px;
 }
 
-.fs-sidebar-health.is-partial .fs-side-dot {
-  background: var(--accent-warn);
-  box-shadow: 0 0 8px var(--accent-warn);
-}
-
-/* Hide Inspector on Settings & Player; hide Sidebar on Player for full cinema width */
+/* Hide Inspector on Settings & Player */
 .hi-shell[data-active-view="settings"] .hi-inspector,
-.hi-shell[data-active-view="player"] .hi-inspector,
-.hi-shell[data-active-view="player"] .hi-sidebar {
+.hi-shell[data-active-view="player"] .hi-inspector {
   display: none;
 }
 
@@ -163,7 +158,8 @@ html.is-snapped body {
   overflow: visible;
 }
 
-.hi-shell[data-active-view="player"] #mainWorkspace.hi-canvas {
+.hi-shell[data-active-view="player"] #mainCanvasFrame.hi-canvas,
+.hi-shell[data-active-view="player"] #mainWorkspace.hi-canvas-scroll {
   padding: 0;
   overflow: visible;
   background: transparent;
@@ -454,10 +450,13 @@ html.is-snapped body {
   background: var(--glow-cyan, #38bdf8);
 }
 
-/* Main Poster Grid */
+/* Full-Bleed Poster Cards Dissolving Seamlessly Into Card Footer
+   - Flush top/left/right artwork (padding: 0; border-radius: 12px; overflow: hidden;)
+   - Seamless alpha mask-image dissolve (54% -> 100% transparent, zero seam or hover cutout)
+   - Earned bottom status glows (no-repeat + padding-box; NEVER background: shorthand) */
 .fs-poster-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
   gap: 14px;
 }
 
@@ -466,9 +465,9 @@ html.is-snapped body {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 7px 7px 11px;
-  border-radius: 13px;
+  gap: 0;
+  padding: 0;
+  border-radius: 12px;
   border: 1px solid var(--border);
   background-color: var(--bg-card);
   background-image: radial-gradient(
@@ -551,22 +550,22 @@ html.is-snapped body {
     0 10px 24px rgba(0, 0, 0, 0.28);
 }
 
-/* Concentric Inner Rounded Poster (8px radius) + Seamless Alpha Dissolve */
+/* Full-Bleed Poster Artwork + Seamless Alpha Dissolve into Footer */
 .fs-poster-box {
   position: relative;
   width: 100%;
   aspect-ratio: 2 / 3;
-  border-radius: 8px;
+  border-radius: 0;
   overflow: hidden;
-  background-color: var(--bg-inset);
+  background: transparent;
   z-index: 1;
 }
 
 .fs-poster-art {
   position: absolute;
   inset: 0;
-  -webkit-mask-image: linear-gradient(to bottom, #000 50%, rgba(0, 0, 0, 0.86) 74%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 50%, rgba(0, 0, 0, 0.86) 74%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 54%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 54%, transparent 100%);
   transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -598,9 +597,9 @@ html.is-snapped body {
 
 .fs-badge-row {
   position: absolute;
-  top: 8px;
-  left: 8px;
-  right: 8px;
+  top: 9px;
+  left: 9px;
+  right: 9px;
   z-index: 2;
   display: flex;
   justify-content: space-between;
@@ -610,18 +609,17 @@ html.is-snapped body {
 }
 
 .fs-progress-track {
-  position: absolute;
-  left: 9px;
-  right: 9px;
-  bottom: 12px;
-  z-index: 2;
+  width: 100%;
   height: 3.5px;
+  margin-top: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.26);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
-  backdrop-filter: blur(4px);
+  background: rgba(255, 255, 255, 0.22);
   overflow: hidden;
   pointer-events: none;
+}
+
+:root[data-light-ui="true"] .fs-progress-track {
+  background: rgba(24, 24, 27, 0.14);
 }
 
 .fs-progress-fill {
@@ -631,11 +629,15 @@ html.is-snapped body {
   background: #ffffff;
 }
 
+:root[data-light-ui="true"] .fs-progress-fill {
+  background: #18181b;
+}
+
 .fs-poster-foot {
   position: relative;
   z-index: 2;
-  padding: 2px 5px 0;
-  margin-top: -10px;
+  padding: 0 12px 12px;
+  margin-top: -18px;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1934,7 +1936,8 @@ html.is-compact-mode body {
   overflow: hidden !important;
 }
 
-.hi-shell.mode-compact #mainWorkspace.hi-canvas {
+.hi-shell.mode-compact #mainCanvasFrame.hi-canvas,
+.hi-shell.mode-compact #mainWorkspace.hi-canvas-scroll {
   padding: 0 !important;
   border: 0 !important;
   box-shadow: none !important;
