@@ -155,8 +155,10 @@ html.is-snapped body {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
-  padding: 24px 28px 34px;
+  /* Account for the 12px custom .hi-scroll scrollbar gutter so left & right spacing are pixel-even (28px each) */
+  padding: 24px calc(28px - 12px) 34px 28px;
 }
 
 /* Hide Inspector on Settings & Player */
@@ -3487,6 +3489,7 @@ html.is-compact-mode body {
 #appShell[data-active-view="finder"] #mainWorkspace {
   padding: 0;
   overflow: hidden;
+  scrollbar-gutter: auto;
   -webkit-mask-image: none;
   mask-image: none;
   display: flex;
