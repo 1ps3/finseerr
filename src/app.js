@@ -5898,8 +5898,42 @@ async function boot() {
     const btn = document.getElementById(btnId);
     const pop = document.getElementById(popId);
     if (!btn || !pop) return;
+    const anchor = btn.closest(".fs-popover-anchor");
+    let leaveTimer = null;
+
+    // Never let clicks inside the popover bubble to document (even if innerHTML re-renders!)
+    pop.addEventListener("click", (e) => e.stopPropagation());
+
+    if (anchor) {
+      anchor.addEventListener("mouseenter", () => {
+        if (leaveTimer) {
+          clearTimeout(leaveTimer);
+          leaveTimer = null;
+        }
+      });
+      anchor.addEventListener("mouseleave", () => {
+        if (pop.hidden) return;
+        // Don't close while user is interacting with a native <select> dropdown inside the popover
+        if (document.activeElement && pop.contains(document.activeElement) && document.activeElement.tagName === "SELECT") {
+          return;
+        }
+        clearTimeout(leaveTimer);
+        leaveTimer = setTimeout(() => {
+          if (document.activeElement && pop.contains(document.activeElement) && document.activeElement.tagName === "SELECT") {
+            return;
+          }
+          pop.hidden = true;
+          btn.setAttribute("aria-expanded", "false");
+        }, 380);
+      });
+    }
+
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (leaveTimer) {
+        clearTimeout(leaveTimer);
+        leaveTimer = null;
+      }
       const willOpen = pop.hidden;
       document.querySelectorAll(".fs-filter-popover").forEach((p) => { p.hidden = true; });
       document.querySelectorAll(".fs-filter-btn").forEach((b) => b.setAttribute("aria-expanded", "false"));
