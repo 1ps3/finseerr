@@ -3484,19 +3484,41 @@ html.is-compact-mode body {
 /* ============================================================================
  * FULL-BLEED NETFLIX-STYLE CINEMA ROULETTE STAGE & FULL-SCREEN SHOWDOWN
  * ============================================================================ */
-.fs-finder-pane {
+#appShell[data-active-view="finder"] #mainWorkspace {
+  padding: 0;
+  overflow: hidden;
+  -webkit-mask-image: none;
+  mask-image: none;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  min-height: calc(100% - 4px);
+}
+
+.fs-finder-pane {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .fs-cinema-top-ribbon {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  position: relative;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
   z-index: 30;
+  padding: 14px 18px 20px;
+  background-image: linear-gradient(
+    to bottom,
+    rgba(9, 11, 15, 0.86) 0%,
+    rgba(9, 11, 15, 0.42) 70%,
+    transparent 100%
+  );
+  background-repeat: no-repeat;
+  pointer-events: none;
 }
 
 .fs-cinema-ribbon-row {
@@ -3505,6 +3527,7 @@ html.is-compact-mode body {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  pointer-events: auto;
 }
 
 .fs-mood-rail {
@@ -3514,18 +3537,20 @@ html.is-compact-mode body {
   flex-wrap: wrap;
 }
 
-.fs-mood-pill {
+.fs-mood-pill,
+.fs-cinema-top-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 30px;
   padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background-color: var(--bg-card);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background-color: rgba(14, 16, 22, 0.56);
   background-repeat: no-repeat;
   background-clip: padding-box;
-  color: var(--text-secondary);
+  backdrop-filter: blur(12px);
+  color: rgba(235, 240, 248, 0.82);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 500;
@@ -3533,16 +3558,25 @@ html.is-compact-mode body {
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.fs-mood-pill:hover {
-  background-color: var(--bg-hover);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+.fs-mood-pill:hover,
+.fs-cinema-top-pill:hover {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
 }
 
-.fs-mood-pill.active {
-  background-color: color-mix(in srgb, var(--cinema-glow, #38bdf8) 20%, var(--bg-card));
-  border-color: color-mix(in srgb, var(--cinema-glow, #38bdf8) 60%, var(--border-strong));
-  color: var(--text-primary);
+.fs-mood-pill.active,
+.fs-cinema-top-pill.active {
+  background-color: color-mix(in srgb, var(--cinema-glow, #38bdf8) 26%, rgba(14, 16, 22, 0.72));
+  border-color: color-mix(in srgb, var(--cinema-glow, #38bdf8) 72%, rgba(255, 255, 255, 0.3));
+  color: #ffffff;
+}
+
+.fs-cinema-top-pill--strong {
+  background-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+  font-weight: 600;
 }
 
 .fs-mood-pill.is-custom {
@@ -3556,7 +3590,7 @@ html.is-compact-mode body {
 .fs-cinema-ribbon-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
 }
 
@@ -3564,17 +3598,18 @@ html.is-compact-mode body {
   --cinema-glow: #38bdf8;
   position: relative;
   flex: 1;
-  min-height: 540px;
-  border-radius: 14px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: 0;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--cinema-glow) 28%, var(--border));
+  border: none;
   background-color: #0b0d12;
   background-repeat: no-repeat;
   background-clip: padding-box;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);
 }
 
 .fs-cinema-stage[hidden] {
@@ -3650,8 +3685,8 @@ html.is-compact-mode body {
   top: 50%;
   transform: translateY(-50%);
   z-index: 12;
-  width: 42px;
-  height: 74px;
+  width: 40px;
+  height: 70px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background-color: rgba(12, 14, 20, 0.56);
@@ -3674,7 +3709,7 @@ html.is-compact-mode body {
 }
 
 .fs-cinema-nav:disabled {
-  opacity: 0.35;
+  opacity: 0.32;
   cursor: default;
 }
 
@@ -3688,7 +3723,7 @@ html.is-compact-mode body {
   align-items: flex-end;
   justify-content: space-between;
   gap: 28px;
-  padding: 28px 72px 28px;
+  padding: 28px 68px 34px;
 }
 
 .fs-cinema-hero {
@@ -3708,10 +3743,10 @@ html.is-compact-mode body {
 .fs-cinema-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 36px;
+  font-size: 38px;
   font-weight: 800;
   letter-spacing: -0.03em;
-  line-height: 1.05;
+  line-height: 1.04;
   color: #ffffff;
   text-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
 }
@@ -3757,27 +3792,6 @@ html.is-compact-mode body {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-/* Pill progress bar matching card remaining-time pill */
-.fs-cinema-progress-pill {
-  position: relative;
-  left: auto;
-  right: auto;
-  bottom: auto;
-  width: 118px;
-  height: 5px;
-  border-radius: 999px;
-  background-color: rgba(255, 255, 255, 0.22);
-  overflow: hidden;
-}
-
-.fs-cinema-progress-pill .fs-media-progress-fill {
-  height: 100%;
-  width: 0%;
-  border-radius: 999px;
-  background-color: #ffffff;
-  transition: width 220ms linear;
 }
 
 .fs-cinema-circle-btn {
@@ -3864,23 +3878,45 @@ html.is-compact-mode body {
   text-overflow: ellipsis;
 }
 
-/* Full-Screen Showdown Stage */
-.fs-bracket-host--fullscreen {
-  flex: 1;
-  min-height: 540px;
-  padding: 18px;
-  border-radius: 14px;
-  border: 1px solid var(--border);
-  background-color: var(--bg-card);
-  background-image: radial-gradient(85% 180px at 50% 0%, color-mix(in srgb, var(--glow-purple, #a855f7) 12%, transparent) 0%, transparent 100%);
-  background-repeat: no-repeat;
-  background-clip: padding-box;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
+/* Full-width non-interactive bottom pill progress bar (matches card remaining-time pill) */
+.fs-cinema-bottom-pill {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 10px;
+  height: 4px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 14;
 }
 
-.fs-bracket-host--fullscreen[hidden] {
+.fs-cinema-bottom-pill-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background-color: var(--cinema-glow, #ffffff);
+  transition: width 240ms linear;
+}
+
+/* Full-Screen Showdown & Time Machine overlays inside the full-bleed Finder canvas */
+.fs-bracket-host--fullscreen,
+.fs-timemachine-host {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 72px 24px 24px;
+  overflow-y: auto;
+  background-color: var(--bg-card);
+  background-image: radial-gradient(85% 220px at 50% 0%, color-mix(in srgb, var(--glow-purple, #a855f7) 14%, transparent) 0%, transparent 100%);
+  background-repeat: no-repeat;
+  background-clip: padding-box;
+}
+
+.fs-bracket-host--fullscreen[hidden],
+.fs-timemachine-host[hidden] {
   display: none;
 }
 
@@ -3893,4 +3929,75 @@ html.is-compact-mode body {
   border-radius: 13px;
   background-repeat: no-repeat;
   background-clip: padding-box;
+}
+
+/* Right Inspector Dock: Recent Ticket Stub Mini Card */
+.fs-dock-link-btn {
+  border: none;
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.fs-dock-link-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.fs-dock-stub-mini {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--stub-accent, #a855f7) 45%, var(--border-strong));
+  background-color: var(--bg-inset);
+  background-image: radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--stub-accent, #a855f7) 16%, transparent) 0%, transparent 70%);
+  background-repeat: no-repeat;
+  background-clip: padding-box;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 140ms ease, border-color 140ms ease;
+}
+
+.fs-dock-stub-mini:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--stub-accent, #a855f7) 72%, var(--border-strong));
+}
+
+.fs-dock-stub-poster {
+  width: 34px;
+  height: 50px;
+  border-radius: 5px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background-color: var(--bg-hover);
+}
+
+.fs-dock-stub-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fs-dock-stub-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fs-dock-stub-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
 }

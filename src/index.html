@@ -123,8 +123,6 @@
             </div>
           </div>
 
-          <div class="fs-active-chips-row" id="libraryActiveChips" hidden></div>
-
           <div id="libraryGrid" class="fs-poster-grid">
             <div class="fs-empty-hint">Connect your Jellyfin server in Settings to browse and watch your library.</div>
           </div>
@@ -171,8 +169,6 @@
             </div>
           </div>
 
-          <div class="fs-active-chips-row" id="discoverActiveChips" hidden></div>
-
           <div id="discoverGrid" class="fs-poster-grid">
             <div class="fs-empty-hint">Connect Seerr (Jellyseerr / Overseerr) in Settings to browse &amp; request titles.</div>
           </div>
@@ -180,32 +176,33 @@
         </div>
 
         <!-- =================================================================
-             VIEW 3: FIND A MOVIE (Cinema Roulette | Full-Screen Showdown | Time Machine | Stubs)
+             VIEW 3: FIND A MOVIE (Full-Bleed Cinema Roulette | Showdown | Time Machine)
              ================================================================= -->
         <div class="fs-view-pane fs-finder-pane" data-pane="finder" hidden>
-          <!-- Shared Top Ribbon (Mode switcher + Mood Presets + Collapsible Filter Dropdown) -->
+          <!-- Floating Top Ribbon overlayed directly inside the full-bleed stage -->
           <div class="fs-cinema-top-ribbon" id="finderTopRibbon">
             <div class="fs-cinema-ribbon-row">
               <div class="fs-mood-rail" id="finderMoodRail"></div>
               <div class="fs-cinema-ribbon-right">
-                <div class="ui-seg-group" id="finderModeSeg" data-pill-key="finder-mode">
-                  <button type="button" class="ui-seg-btn active" data-mode="matcher">Roulette</button>
-                  <button type="button" class="ui-seg-btn" data-mode="bracket">Showdown</button>
-                  <button type="button" class="ui-seg-btn" data-mode="timemachine">Time Machine</button>
-                  <button type="button" class="ui-seg-btn" data-mode="stubs">Stubs</button>
-                </div>
+                <button type="button" class="fs-cinema-top-pill" id="btnFinderShowdown" title="8-Movie Showdown Bracket">
+                  <svg class="ph-ico" width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M232,64H208V48a8,8,0,0,0-8-8H56a8,8,0,0,0-8,8V64H24A16,16,0,0,0,8,80V96a40,40,0,0,0,40,40h3.65A80.13,80.13,0,0,0,120,191.61V216H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16H136V191.58c31.94-3.23,58.44-25.64,68.08-55.58H208a40,40,0,0,0,40-40V80A16,16,0,0,0,232,64ZM48,120A24,24,0,0,1,24,96V80H48v32q0,4,.39,8Zm144-8.9c0,35.52-29,64.64-64,64.9a64,64,0,0,1-64-64V56H192ZM232,96a24,24,0,0,1-24,24h-.5a81.81,81.81,0,0,0,.5-8.9V80h24Z"/></svg>
+                  <span>Showdown</span>
+                </button>
+                <button type="button" class="fs-cinema-top-pill" id="btnFinderTimeMachine" title="Era Trailer Time Machine">
+                  <svg class="ph-ico" width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm64-88a8,8,0,0,1-8,8H128a8,8,0,0,1-8-8V72a8,8,0,0,1,16,0v48h48A8,8,0,0,1,192,128Z"/></svg>
+                  <span>Time Machine</span>
+                </button>
                 <div class="fs-popover-anchor">
-                  <button type="button" class="ui-btn fs-filter-btn" id="btnFinderFilters" aria-expanded="false">
-                    <svg class="ph-ico" width="15" height="15" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z"/></svg>
+                  <button type="button" class="fs-cinema-top-pill fs-cinema-top-pill--strong fs-filter-btn" id="btnFinderFilters" aria-expanded="false">
+                    <svg class="ph-ico" width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z"/></svg>
                     <span>Genres &amp; Filters</span>
                     <span class="fs-filter-count" id="finderFilterBadge" hidden>0</span>
+                    <svg class="ph-ico" width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></svg>
                   </button>
                   <div class="fs-filter-popover fs-filter-popover--wide" id="finderFilterPopover" hidden></div>
                 </div>
               </div>
             </div>
-            <!-- Active filter chips for current preset / custom filter (hidden when empty) -->
-            <div class="fs-active-chips-row" id="finderActiveChips" hidden></div>
           </div>
 
           <!-- Sub-Mode 1: Full-Bleed Netflix-Style Cinema Roulette Stage -->
@@ -235,9 +232,6 @@
 
               <div class="fs-cinema-right-stack" id="rouletteRightStack" hidden>
                 <div class="fs-cinema-trailer-bar">
-                  <div class="fs-media-progress fs-cinema-progress-pill" id="rouletteProgressPill" hidden>
-                    <div class="fs-media-progress-fill" id="rouletteProgressFill"></div>
-                  </div>
                   <button type="button" class="fs-cinema-circle-btn" id="btnRouletteMute" title="Mute / Unmute trailer (M)" aria-label="Toggle trailer audio"></button>
                   <button type="button" class="fs-cinema-circle-btn" id="btnRoulettePause" title="Pause / Resume preview (Space)" aria-label="Pause or resume preview"></button>
                 </div>
@@ -247,10 +241,15 @@
                 </div>
               </div>
             </div>
+
+            <!-- Non-interactive full-width bottom pill progress bar (matches card remaining-time pill) -->
+            <div class="fs-cinema-bottom-pill" id="rouletteProgressPill" aria-hidden="true">
+              <div class="fs-cinema-bottom-pill-fill" id="rouletteProgressFill"></div>
+            </div>
           </div>
 
           <!-- Sub-Mode 2: Full-Screen 8-Movie Showdown Bracket -->
-          <div class="fs-bracket-host fs-bracket-host--fullscreen" id="finderBracketHost" hidden>
+          <div class="fs-bracket-host fs-bracket-host--fullscreen hi-scroll" id="finderBracketHost" hidden>
             <div class="fs-finder-empty">
               <div class="ui-card-title">8-Movie Showdown</div>
               <div class="ui-row-desc">Seeded from your active mood preset or custom filters — pick winners head-to-head until one movie takes the crown.</div>
@@ -259,8 +258,8 @@
           </div>
 
           <!-- Sub-Mode 3: Time Machine Endless Era Trailer Reel -->
-          <div class="fs-timemachine-host" id="finderTimeMachineHost" hidden>
-            <div class="hi-well fs-finder-tags-box">
+          <div class="fs-timemachine-host hi-scroll" id="finderTimeMachineHost" hidden>
+            <div class="hi-well fs-finder-tags-box" style="max-width: 680px; margin: 72px auto 24px;">
               <div class="fs-finder-tags-head">
                 <span class="ui-field-label">Pick a cinema era or exact year for an endless 1080p theatrical trailer reel</span>
                 <span class="fs-badge cyan" id="tmYearBadge">Year 1999</span>
@@ -284,23 +283,20 @@
               </div>
             </div>
           </div>
+        </div>
 
-          <!-- Sub-Mode 4: Cinema Ticket Stubs Scrapbook -->
-          <div class="fs-stubs-host" id="finderStubsHost" hidden>
-            <div class="fs-detail-sec-head">
-              <span class="ui-card-title">Movie Night Ticket Stubs</span>
-              <span class="ui-subtag" id="finderStubsCount">0 stubs</span>
+        <!-- Dedicated Ticket Stubs Scrapbook View (opened from right Inspector Recent Stub card) -->
+        <div class="fs-view-pane" data-pane="stubs" hidden>
+          <div class="fs-view-head">
+            <div class="fs-toolbar">
+              <button type="button" class="ui-btn" id="btnStubsBack">← Back</button>
+              <div>
+                <h1 class="ui-view-title">Ticket Stubs</h1>
+                <div class="ui-subtag" id="finderStubsCount">0 stubs</div>
+              </div>
             </div>
-            <div class="fs-stubs-grid" id="finderStubsGrid"></div>
           </div>
-
-          <div class="fs-detail-section" id="finderWatchlistSection" hidden>
-            <div class="fs-detail-sec-head">
-              <span class="ui-card-title">Saved Watchlist</span>
-              <span class="ui-subtag" id="finderWatchlistCount">0 saved</span>
-            </div>
-            <div class="fs-poster-grid" id="finderWatchlistGrid"></div>
-          </div>
+          <div class="fs-stubs-grid" id="finderStubsGrid"></div>
         </div>
 
         <!-- =================================================================
@@ -977,6 +973,16 @@
           </div>
           <div id="dockContinueList" class="fs-dock-list">
             <div class="fs-empty-hint" style="padding: 6px 0;">Nothing in progress yet.</div>
+          </div>
+        </section>
+
+        <section class="ui-card fs-inspector-card" id="dockStubsSection">
+          <div class="fs-inspector-head">
+            <span class="hi-eyebrow">Recent Ticket Stub</span>
+            <button type="button" class="fs-dock-link-btn" id="btnDockAllStubs">All (0)</button>
+          </div>
+          <div id="dockRecentStubHost">
+            <div class="fs-empty-hint" style="padding: 6px 0;">Finish a movie to mint your first stub.</div>
           </div>
         </section>
 

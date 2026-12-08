@@ -1685,80 +1685,15 @@ function renderFinderMoodRail() {
 }
 
 function renderFinderActiveChips() {
-  const row = document.getElementById("finderActiveChips");
   const badge = document.getElementById("finderFilterBadge");
-  if (!row) return;
-  const phG = window.phGenreIcon || (() => "");
-  const ph = window.phIcon || (() => "");
   const { matchGenres, mustGenres, excludeGenres } = getFinderGenreBuckets();
-  const chips = [];
-
-  for (const g of mustGenres) {
-    chips.push({ kind: "genre", val: g, cls: "is-must", html: `${phG(g, true, 13)}<span>★ ${esc(g)}</span>` });
-  }
-  for (const g of matchGenres) {
-    chips.push({ kind: "genre", val: g, cls: "", html: `${phG(g, true, 13)}<span>${esc(g)}</span>` });
-  }
-  for (const g of excludeGenres) {
-    chips.push({ kind: "genre", val: g, cls: "is-exclude", html: `${phG(g, false, 13)}<span>✕ ${esc(g)}</span>` });
-  }
-  for (const era of state.finder.mustEras) {
-    chips.push({ kind: "era", val: era, cls: "", html: `${ph("clock", "fill", 13)}<span>${esc(era)}</span>` });
-  }
-  if (state.finder.mustAcclaimed) {
-    chips.push({ kind: "acclaimed", val: "1", cls: "is-must", html: `${ph("star", "fill", 13)}<span>★ 7.5+</span>` });
-  }
-  if (state.finder.scope !== "all") {
-    const lbl = state.finder.scope === "library" ? "In Library" : "To Download";
-    chips.push({ kind: "scope", val: state.finder.scope, cls: "", html: `<span>${lbl}</span>` });
-  }
-
+  let count = matchGenres.length + mustGenres.length + excludeGenres.length + state.finder.mustEras.size;
+  if (state.finder.mustAcclaimed) count += 1;
+  if (state.finder.scope !== "all") count += 1;
   if (badge) {
-    badge.hidden = chips.length === 0;
-    badge.textContent = String(chips.length);
+    badge.hidden = count === 0;
+    badge.textContent = String(count);
   }
-  row.hidden = chips.length === 0;
-  row.innerHTML = "";
-  if (chips.length === 0) return;
-
-  for (const ch of chips) {
-    const el = document.createElement("span");
-    el.className = `fs-active-chip${ch.cls ? " " + ch.cls : ""}`;
-    el.innerHTML = `${ch.html}<button type="button" class="fs-chip-dismiss" aria-label="Remove filter">${ph("x", "regular", 11)}</button>`;
-    el.querySelector(".fs-chip-dismiss").addEventListener("click", () => {
-      if (ch.kind === "genre") state.finder.genreStates.delete(ch.val);
-      else if (ch.kind === "era") state.finder.mustEras.delete(ch.val);
-      else if (ch.kind === "acclaimed") state.finder.mustAcclaimed = false;
-      else if (ch.kind === "scope") state.finder.scope = "all";
-      syncActivePresetFromState();
-      state.finder.seenKeys = [];
-      state.finder.deck = [];
-      state.finder.deckIndex = -1;
-      renderFinderActiveChips();
-      renderFinderFilterPopover();
-      if (state.finder.mode === "matcher") spinRouletteDeck(true);
-    });
-    row.appendChild(el);
-  }
-
-  const clearBtn = document.createElement("button");
-  clearBtn.type = "button";
-  clearBtn.className = "fs-chips-clear-btn";
-  clearBtn.textContent = "Clear";
-  clearBtn.addEventListener("click", () => {
-    state.finder.genreStates.clear();
-    state.finder.mustEras.clear();
-    state.finder.mustAcclaimed = false;
-    state.finder.scope = "all";
-    syncActivePresetFromState();
-    state.finder.seenKeys = [];
-    state.finder.deck = [];
-    state.finder.deckIndex = -1;
-    renderFinderActiveChips();
-    renderFinderFilterPopover();
-    if (state.finder.mode === "matcher") spinRouletteDeck(true);
-  });
-  row.appendChild(clearBtn);
 }
 
 function renderFinderFilterPopover() {
@@ -1880,7 +1815,6 @@ function stopRouletteTrailer() {
   state.finder.trailerGen++;
   const vid = document.getElementById("rouletteTrailerVideo");
   const aud = document.getElementById("rouletteTrailerAudio");
-  const pill = document.getElementById("rouletteProgressPill");
   const fill = document.getElementById("rouletteProgressFill");
   if (vid) {
     vid.pause();
@@ -1894,7 +1828,6 @@ function stopRouletteTrailer() {
     aud.removeAttribute("src");
     aud.load();
   }
-  if (pill) pill.hidden = true;
   if (fill) fill.style.width = "0%";
 }
 
@@ -2004,8 +1937,7 @@ function scheduleRouletteTrailerDwell(match) {
     }
 
     vid.ontimeupdate = () => {
-      if (!pill || !fill || !vid.duration || !Number.isFinite(vid.duration)) return;
-      pill.hidden = false;
+      if (!fill || !vid.duration || !Number.isFinite(vid.duration)) return;
       const pct = Math.min(100, Math.max(0, (vid.currentTime / vid.duration) * 100));
       fill.style.width = `${pct.toFixed(1)}%`;
     };
@@ -2307,33 +2239,34 @@ async function rollFinderMovie() {
 }
 
 // ============================================================================
-// 8-Movie Showdown Bracket, Time Machine Trailer Reel & Cinema Ticket Stubs
+// 8-Movie Showdown Bracket & Time Machine Trailer Reel
 // ============================================================================
 function selectFinderMode(mode) {
+  if (mode === "stubs") {
+    selectView("stubs");
+    renderTicketStubs();
+    return;
+  }
   if (mode !== "matcher") stopRouletteTrailer();
   state.finder.mode = mode;
-  document.querySelectorAll("#finderModeSeg .ui-seg-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.mode === mode);
-  });
+
+  const btnShowdown = document.getElementById("btnFinderShowdown");
+  const btnTm = document.getElementById("btnFinderTimeMachine");
+  if (btnShowdown) btnShowdown.classList.toggle("active", mode === "bracket");
+  if (btnTm) btnTm.classList.toggle("active", mode === "timemachine");
+
   const showMoodBar = mode === "matcher" || mode === "bracket";
   const moodRail = document.getElementById("finderMoodRail");
   const filterBtn = document.getElementById("btnFinderFilters");
-  const activeChips = document.getElementById("finderActiveChips");
   if (moodRail) moodRail.hidden = !showMoodBar;
   if (filterBtn) filterBtn.hidden = !showMoodBar;
-  if (activeChips && !showMoodBar) activeChips.hidden = true;
-  else if (showMoodBar) renderFinderActiveChips();
 
   document.getElementById("finderResultHost").hidden = mode !== "matcher";
   document.getElementById("finderBracketHost").hidden = mode !== "bracket";
   document.getElementById("finderTimeMachineHost").hidden = mode !== "timemachine";
-  document.getElementById("finderStubsHost").hidden = mode !== "stubs";
 
   if (mode === "matcher" && state.finder.deck.length === 0 && (state.seerrConnected || state.jellyfinConnected)) {
     spinRouletteDeck(true);
-  }
-  if (mode === "stubs") {
-    renderTicketStubs();
   }
   syncSidebarNavState();
   refreshHumanScroll();
@@ -2766,7 +2699,42 @@ function buildStubBarcodeSvg(seed) {
   return `<svg class="fs-stub-barcode-svg" viewBox="0 0 68 18" preserveAspectRatio="none" aria-hidden="true">${rects.join("")}</svg>`;
 }
 
+function renderDockRecentStub() {
+  const host = document.getElementById("dockRecentStubHost");
+  const allBtn = document.getElementById("btnDockAllStubs");
+  if (!host) return;
+  const list = getTicketStubs();
+  if (allBtn) allBtn.textContent = `All (${list.length})`;
+  if (list.length === 0) {
+    host.innerHTML = `<div class="fs-empty-hint" style="padding: 6px 0;">Finish a movie to mint your first stub.</div>`;
+    return;
+  }
+  const latest = list[0];
+  const accent = latest.accentColor || "#a855f7";
+  const meta = [latest.watchedDate, `Screen ${latest.screenNumber || 1}`, latest.userRating ? `★ ${latest.userRating}/5` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  host.innerHTML = "";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "fs-dock-stub-mini";
+  btn.style.setProperty("--stub-accent", accent);
+  btn.innerHTML = `
+    ${latest.posterUrl ? `<img class="fs-dock-stub-poster" src="${esc(latest.posterUrl)}" alt="${esc(latest.title)}" />` : `<div class="fs-dock-stub-poster"></div>`}
+    <div class="fs-dock-stub-info">
+      <div class="fs-dock-stub-title">${esc(latest.title)}</div>
+      <div class="fs-dock-stub-meta">${esc(meta)}</div>
+    </div>
+  `;
+  btn.addEventListener("click", () => {
+    selectView("stubs");
+    renderTicketStubs();
+  });
+  host.appendChild(btn);
+}
+
 function renderTicketStubs() {
+  renderDockRecentStub();
   const grid = document.getElementById("finderStubsGrid");
   const countEl = document.getElementById("finderStubsCount");
   if (!grid || !countEl) return;
@@ -3316,57 +3284,14 @@ async function loadJellyfinHome() {
 }
 
 function renderLibraryActiveChips() {
-  const row = document.getElementById("libraryActiveChips");
   const badge = document.getElementById("libraryFilterBadge");
-  if (!row) return;
-  const ph = window.phIcon || (() => "");
-  const phG = window.phGenreIcon || (() => "");
-  const chips = [];
-  for (const g of state.libraryGenres) {
-    chips.push({ kind: "genre", val: g, html: `${phG(g, true, 13)}<span>${esc(g)}</span>` });
-  }
-  if (state.librarySort !== "recent") {
-    const labels = { title: "Sort: A–Z", year: "Sort: Year", rating: "Sort: Rating" };
-    chips.push({ kind: "sort", val: state.librarySort, html: `<span>${labels[state.librarySort] || state.librarySort}</span>` });
-  }
-  if (state.libraryUnwatched) {
-    chips.push({ kind: "unwatched", val: "1", html: `<span>Unwatched only</span>` });
-  }
+  let count = state.libraryGenres.length;
+  if (state.librarySort !== "recent") count += 1;
+  if (state.libraryUnwatched) count += 1;
   if (badge) {
-    badge.hidden = chips.length === 0;
-    badge.textContent = String(chips.length);
+    badge.hidden = count === 0;
+    badge.textContent = String(count);
   }
-  row.hidden = chips.length === 0;
-  row.innerHTML = "";
-  if (chips.length === 0) return;
-
-  for (const ch of chips) {
-    const el = document.createElement("span");
-    el.className = "fs-active-chip";
-    el.innerHTML = `${ch.html}<button type="button" class="fs-chip-dismiss" aria-label="Remove filter">${ph("x", "regular", 11)}</button>`;
-    el.querySelector(".fs-chip-dismiss").addEventListener("click", () => {
-      if (ch.kind === "genre") state.libraryGenres = state.libraryGenres.filter((x) => x !== ch.val);
-      else if (ch.kind === "sort") state.librarySort = "recent";
-      else if (ch.kind === "unwatched") state.libraryUnwatched = false;
-      renderLibraryActiveChips();
-      renderLibraryFilterPopover();
-      loadLibraryPage(true);
-    });
-    row.appendChild(el);
-  }
-  const clearBtn = document.createElement("button");
-  clearBtn.type = "button";
-  clearBtn.className = "fs-chips-clear-btn";
-  clearBtn.textContent = "Clear";
-  clearBtn.addEventListener("click", () => {
-    state.libraryGenres = [];
-    state.librarySort = "recent";
-    state.libraryUnwatched = false;
-    renderLibraryActiveChips();
-    renderLibraryFilterPopover();
-    loadLibraryPage(true);
-  });
-  row.appendChild(clearBtn);
 }
 
 function renderLibraryFilterPopover() {
@@ -3442,56 +3367,13 @@ function renderLibraryFilterPopover() {
 }
 
 function renderDiscoverActiveChips() {
-  const row = document.getElementById("discoverActiveChips");
   const badge = document.getElementById("discoverFilterBadge");
-  if (!row) return;
-  const ph = window.phIcon || (() => "");
-  const phG = window.phGenreIcon || (() => "");
-  const chips = [];
-  for (const g of state.discoverGenres) {
-    chips.push({ kind: "genre", val: g, html: `${phG(g, true, 13)}<span>${esc(g)}</span>` });
-  }
-  for (const era of state.discoverEras) {
-    chips.push({ kind: "era", val: era, html: `${ph("clock", "fill", 13)}<span>${esc(era)}</span>` });
-  }
-  if (state.discoverMinRating > 0) {
-    chips.push({ kind: "rating", val: String(state.discoverMinRating), html: `${ph("star", "fill", 13)}<span>★ ${state.discoverMinRating.toFixed(1)}+</span>` });
-  }
+  let count = state.discoverGenres.length + state.discoverEras.length;
+  if (state.discoverMinRating > 0) count += 1;
   if (badge) {
-    badge.hidden = chips.length === 0;
-    badge.textContent = String(chips.length);
+    badge.hidden = count === 0;
+    badge.textContent = String(count);
   }
-  row.hidden = chips.length === 0;
-  row.innerHTML = "";
-  if (chips.length === 0) return;
-
-  for (const ch of chips) {
-    const el = document.createElement("span");
-    el.className = "fs-active-chip";
-    el.innerHTML = `${ch.html}<button type="button" class="fs-chip-dismiss" aria-label="Remove filter">${ph("x", "regular", 11)}</button>`;
-    el.querySelector(".fs-chip-dismiss").addEventListener("click", () => {
-      if (ch.kind === "genre") state.discoverGenres = state.discoverGenres.filter((x) => x !== ch.val);
-      else if (ch.kind === "era") state.discoverEras = state.discoverEras.filter((x) => x !== ch.val);
-      else if (ch.kind === "rating") state.discoverMinRating = 0;
-      renderDiscoverActiveChips();
-      renderDiscoverFilterPopover();
-      loadDiscover(true);
-    });
-    row.appendChild(el);
-  }
-  const clearBtn = document.createElement("button");
-  clearBtn.type = "button";
-  clearBtn.className = "fs-chips-clear-btn";
-  clearBtn.textContent = "Clear";
-  clearBtn.addEventListener("click", () => {
-    state.discoverGenres = [];
-    state.discoverEras = [];
-    state.discoverMinRating = 0;
-    renderDiscoverActiveChips();
-    renderDiscoverFilterPopover();
-    loadDiscover(true);
-  });
-  row.appendChild(clearBtn);
 }
 
 function renderDiscoverFilterPopover() {
@@ -5960,9 +5842,19 @@ async function boot() {
     });
   });
 
-  // Cinema Roulette & Filter Popover controls
-  document.querySelectorAll("#finderModeSeg .ui-seg-btn").forEach((btn) => {
-    btn.addEventListener("click", () => selectFinderMode(btn.dataset.mode));
+  // Cinema Roulette, Showdown/Time Machine pills, Inspector Stubs & Filter Popovers
+  document.getElementById("btnFinderShowdown")?.addEventListener("click", () => {
+    selectFinderMode(state.finder.mode === "bracket" ? "matcher" : "bracket");
+  });
+  document.getElementById("btnFinderTimeMachine")?.addEventListener("click", () => {
+    selectFinderMode(state.finder.mode === "timemachine" ? "matcher" : "timemachine");
+  });
+  document.getElementById("btnDockAllStubs")?.addEventListener("click", () => {
+    selectView("stubs");
+    renderTicketStubs();
+  });
+  document.getElementById("btnStubsBack")?.addEventListener("click", () => {
+    selectView(state.lastListView || "home");
   });
 
   const bindFilterPopoverToggle = (btnId, popId, renderFn) => {
