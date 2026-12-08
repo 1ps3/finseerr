@@ -1,7 +1,7 @@
 import { STUDIO_THEMES, initStudioThemes, applyStudioTheme, getVisibleThemes } from "./studio-theme.js";
 import { initCustomSelects } from "./desktop-kit/select.js";
 import { initCustomColorPickers } from "./desktop-kit/color-picker.js";
-import { initHumanScroll, refreshHumanScroll, attachCardTilt } from "./human-kit/human-scroll.js";
+import { initHumanScroll, refreshHumanScroll, attachHumanScroll, attachCardTilt } from "./human-kit/human-scroll.js";
 import {
   initRangeScrollWheel,
   initStudioMicroInteractions,
@@ -1703,12 +1703,13 @@ function renderFinderFilterPopover() {
   const preset = getActiveMoodPreset();
   const eraVal = [...state.finder.mustEras][0] || "";
 
+  const prevScroll = pop.querySelector('[data-role="finder-pop-genres"]')?.scrollTop || 0;
   pop.innerHTML = `
     <div class="fs-popover-head">
       <span class="fs-popover-title">Editing Preset: ${esc(preset?.label || "Custom")}</span>
       <span class="fs-popover-hint">Click: Match · 2×: ★ Must · Right-click: ✕ Exclude</span>
     </div>
-    <div class="fs-popover-genre-grid" data-role="finder-pop-genres"></div>
+    <div class="fs-popover-genre-grid hi-scroll" data-role="finder-pop-genres"></div>
     <div class="fs-popover-row">
       <div class="fs-popover-field">
         <label>Source</label>
@@ -1768,6 +1769,9 @@ function renderFinderFilterPopover() {
     });
     grid.appendChild(btn);
   }
+  grid.scrollTop = prevScroll;
+  attachHumanScroll(grid);
+  refreshHumanScroll(pop);
 
   pop.querySelector('[data-role="finder-pop-scope"]').addEventListener("change", (e) => {
     state.finder.scope = e.target.value;
@@ -3298,12 +3302,13 @@ function renderLibraryFilterPopover() {
   const pop = document.getElementById("libraryFilterPopover");
   if (!pop) return;
   const phG = window.phGenreIcon || (() => "");
+  const prevScroll = pop.querySelector('[data-role="lib-pop-genres"]')?.scrollTop || 0;
   pop.innerHTML = `
     <div class="fs-popover-head">
       <span class="fs-popover-title">Library Genres</span>
       <span class="fs-popover-hint">Filter your Jellyfin catalog</span>
     </div>
-    <div class="fs-popover-genre-grid" data-role="lib-pop-genres"></div>
+    <div class="fs-popover-genre-grid hi-scroll" data-role="lib-pop-genres"></div>
     <div class="fs-popover-row fs-popover-row--two">
       <div class="fs-popover-field">
         <label>Sort By</label>
@@ -3342,6 +3347,9 @@ function renderLibraryFilterPopover() {
     });
     grid.appendChild(btn);
   }
+  grid.scrollTop = prevScroll;
+  attachHumanScroll(grid);
+  refreshHumanScroll(pop);
   pop.querySelector('[data-role="lib-pop-sort"]').addEventListener("change", (e) => {
     state.librarySort = e.target.value;
     renderLibraryActiveChips();
@@ -3381,12 +3389,13 @@ function renderDiscoverFilterPopover() {
   if (!pop) return;
   const phG = window.phGenreIcon || (() => "");
   const eraVal = state.discoverEras[0] || "";
+  const prevScroll = pop.querySelector('[data-role="disc-pop-genres"]')?.scrollTop || 0;
   pop.innerHTML = `
     <div class="fs-popover-head">
       <span class="fs-popover-title">Discover Genres &amp; Sub-Genres</span>
       <span class="fs-popover-hint">Browse cards by genre, era &amp; rating</span>
     </div>
-    <div class="fs-popover-genre-grid" data-role="disc-pop-genres"></div>
+    <div class="fs-popover-genre-grid hi-scroll" data-role="disc-pop-genres"></div>
     <div class="fs-popover-row fs-popover-row--two">
       <div class="fs-popover-field">
         <label>Era / Decade</label>
@@ -3426,6 +3435,9 @@ function renderDiscoverFilterPopover() {
     });
     grid.appendChild(btn);
   }
+  grid.scrollTop = prevScroll;
+  attachHumanScroll(grid);
+  refreshHumanScroll(pop);
   pop.querySelector('[data-role="disc-pop-era"]').addEventListener("change", (e) => {
     state.discoverEras = e.target.value ? [e.target.value] : [];
     renderDiscoverActiveChips();
