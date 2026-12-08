@@ -125,6 +125,8 @@ pub struct UiPrefs {
     pub collect_ticket_stubs: bool,
     #[serde(default = "default_true")]
     pub compact_lock_aspect: bool,
+    #[serde(default = "default_true")]
+    pub roulette_auto_trailers: bool,
     #[serde(default = "default_subtitle_size")]
     pub subtitle_size_pct: u32,
     #[serde(default)]
@@ -156,6 +158,7 @@ impl Default for UiPrefs {
             skip_intro_and_up_next: true,
             collect_ticket_stubs: true,
             compact_lock_aspect: true,
+            roulette_auto_trailers: true,
             subtitle_size_pct: 100,
             subtitle_offset_ms: 0,
             subtitle_color: "#ffffff".to_string(),

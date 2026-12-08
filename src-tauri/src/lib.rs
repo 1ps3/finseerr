@@ -135,6 +135,7 @@ async fn update_ui_prefs(
     cfg.ui.skip_intro_and_up_next = prefs.skip_intro_and_up_next;
     cfg.ui.collect_ticket_stubs = prefs.collect_ticket_stubs;
     cfg.ui.compact_lock_aspect = prefs.compact_lock_aspect;
+    cfg.ui.roulette_auto_trailers = prefs.roulette_auto_trailers;
     cfg.ui.subtitle_size_pct = prefs.subtitle_size_pct.clamp(60, 180);
     cfg.ui.subtitle_offset_ms = prefs.subtitle_offset_ms.clamp(-15_000, 15_000);
     cfg.ui.subtitle_color = if prefs.subtitle_color.trim().is_empty() {
@@ -327,9 +328,22 @@ async fn jellyfin_library_page(
     media_filter: String,
     start_index: u32,
     limit: u32,
+    genres: Option<Vec<String>>,
+    sort_by: Option<String>,
+    unwatched_only: Option<bool>,
 ) -> Result<jellyfin::PaginatedMedia, String> {
     let servers = state.config.lock().await.servers.clone();
-    jellyfin::get_library_page(&state.http, &servers, &media_filter, start_index, limit).await
+    jellyfin::get_library_page(
+        &state.http,
+        &servers,
+        &media_filter,
+        start_index,
+        limit,
+        genres.as_deref(),
+        sort_by.as_deref(),
+        unwatched_only.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -597,9 +611,21 @@ async fn seerr_discover(
     state: State<'_, AppState>,
     category: String,
     page: u32,
+    genres: Option<Vec<String>>,
+    eras: Option<Vec<String>>,
+    min_rating: Option<f64>,
 ) -> Result<seerr::SeerrDiscoverPage, String> {
     let servers = state.config.lock().await.servers.clone();
-    seerr::get_discover(&state.http, &servers, &category, page).await
+    seerr::get_discover(
+        &state.http,
+        &servers,
+        &category,
+        page,
+        genres.as_deref(),
+        eras.as_deref(),
+        min_rating,
+    )
+    .await
 }
 
 #[tauri::command]

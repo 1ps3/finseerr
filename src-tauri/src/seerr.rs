@@ -342,20 +342,75 @@ pub async fn get_discover(
     cfg: &ServerConfig,
     category: &str,
     page: u32,
+    genres: Option<&[String]>,
+    eras: Option<&[String]>,
+    min_rating: Option<f64>,
 ) -> Result<SeerrDiscoverPage, String> {
     let base = normalize_base_url(&cfg.seerr_url);
     if base.is_empty() || !has_seerr_auth(cfg) {
         return Err("Seerr is not configured".to_string());
     }
-    let path = match category {
-        "movies" => "discover/movies",
-        "tv" => "discover/tv",
-        "upcoming" => "discover/movies/upcoming",
-        _ => "discover/trending",
+    let genre_list = genres.unwrap_or(&[]);
+    let era_list = eras.unwrap_or(&[]);
+    let has_filters = !genre_list.is_empty() || !era_list.is_empty() || min_rating.unwrap_or(0.0) > 0.0;
+
+    let is_tv = category == "tv";
+    let path = if has_filters {
+        if is_tv {
+            "discover/tv"
+        } else {
+            "discover/movies"
+        }
+    } else {
+        match category {
+            "movies" => "discover/movies",
+            "tv" => "discover/tv",
+            "upcoming" => "discover/movies/upcoming",
+            _ => "discover/trending",
+        }
     };
     let p = page.max(1);
+    let mut params: Vec<(&str, String)> = vec![("page", p.to_string())];
+
+    if has_filters {
+        let mut gids: Vec<u64> = Vec::new();
+        for g in genre_list {
+            let id_opt = if is_tv {
+                tmdb_tv_genre_id_for_tag(g)
+            } else {
+                tmdb_genre_id_for_tag(g)
+            };
+            if let Some(id) = id_opt {
+                if !gids.contains(&id) {
+                    gids.push(id);
+                }
+            }
+        }
+        if !gids.is_empty() {
+            let joined = gids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+            params.push(("genre", joined));
+        }
+        if let Some(era) = era_list.first() {
+            if let Some((gte, lte, _, _)) = era_date_bounds(era) {
+                if is_tv {
+                    params.push(("firstAirDateGte", gte.to_string()));
+                    params.push(("firstAirDateLte", lte.to_string()));
+                } else {
+                    params.push(("primaryReleaseDateGte", gte.to_string()));
+                    params.push(("primaryReleaseDateLte", lte.to_string()));
+                }
+            }
+        }
+        if let Some(r) = min_rating {
+            if r > 0.0 {
+                params.push(("voteAverageGte", format!("{r:.1}")));
+                params.push(("voteCountGte", "25".to_string()));
+            }
+        }
+    }
+
     let resp = apply_auth(client.get(format!("{base}/api/v1/{path}")), cfg)
-        .query(&[("page", p.to_string())])
+        .query(&params)
         .send()
         .await
         .map_err(|e| format!("Seerr discover failed: {e}"))?;
@@ -376,6 +431,24 @@ pub async fn get_discover(
             if let Some(item) = parse_discover_item(v) {
                 items.push(item);
             }
+        }
+    }
+    // Soft keyword boost/filter when sub-genres are selected (only filter if we still get >= 4 results)
+    if has_filters && genre_list.iter().any(|g| subgenre_keywords(g).is_some()) {
+        let sub_filtered: Vec<SeerrMediaItem> = items
+            .iter()
+            .filter(|it| {
+                let hay = format!("{} {}", it.title, it.overview).to_lowercase();
+                genre_list.iter().any(|g| {
+                    subgenre_keywords(g)
+                        .map(|kws| kws.iter().any(|kw| hay.contains(kw)))
+                        .unwrap_or(true)
+                })
+            })
+            .cloned()
+            .collect();
+        if sub_filtered.len() >= 4 {
+            items = sub_filtered;
         }
     }
     let has_more = !items.is_empty() && p < total_pages;
@@ -1166,24 +1239,67 @@ pub struct RandomMovieMatch {
 
 fn tmdb_genre_id_for_tag(tag: &str) -> Option<u64> {
     match tag {
-        "Action" => Some(28),
+        "Action" | "Martial Arts" | "Superhero" => Some(28),
         "Adventure" => Some(12),
-        "Animation" => Some(16),
-        "Comedy" => Some(35),
-        "Crime" => Some(80),
+        "Animation" | "Anime" => Some(16),
+        "Comedy" | "Dark Comedy" | "Feel-Good" => Some(35),
+        "Crime" | "Heist" | "Neo-Noir" => Some(80),
         "Documentary" => Some(99),
-        "Drama" => Some(18),
+        "Drama" | "Biopic" | "Sports" => Some(18),
         "Family" => Some(10751),
         "Fantasy" => Some(14),
         "History" => Some(36),
-        "Horror" => Some(27),
-        "Music" => Some(10402),
-        "Mystery" => Some(9648),
+        "Horror" | "Slasher" | "Supernatural" => Some(27),
+        "Music" | "Musical" => Some(10402),
+        "Mystery" | "Mind-Bending" => Some(9648),
         "Romance" => Some(10749),
-        "Sci-Fi" => Some(878),
-        "Thriller" => Some(53),
+        "Sci-Fi" | "Cyberpunk" | "Space Opera" | "Dystopian" => Some(878),
+        "Thriller" | "Psychological" | "Survival" => Some(53),
         "War" => Some(10752),
         "Western" => Some(37),
+        "Cult Classic" => Some(18),
+        _ => None,
+    }
+}
+
+fn tmdb_tv_genre_id_for_tag(tag: &str) -> Option<u64> {
+    match tag {
+        "Action" | "Adventure" | "Martial Arts" | "Superhero" => Some(10759),
+        "Animation" | "Anime" => Some(16),
+        "Comedy" | "Dark Comedy" | "Feel-Good" => Some(35),
+        "Crime" | "Heist" | "Neo-Noir" => Some(80),
+        "Documentary" => Some(99),
+        "Drama" | "Biopic" | "Sports" | "Cult Classic" => Some(18),
+        "Family" => Some(10751),
+        "Mystery" | "Mind-Bending" | "Thriller" | "Psychological" | "Survival" => Some(9648),
+        "Sci-Fi" | "Fantasy" | "Cyberpunk" | "Space Opera" | "Dystopian" | "Horror" | "Supernatural" => Some(10765),
+        "War" | "History" => Some(10768),
+        "Western" => Some(37),
+        "Romance" => Some(18),
+        "Music" | "Musical" => Some(10751),
+        _ => None,
+    }
+}
+
+fn subgenre_keywords(tag: &str) -> Option<&'static [&'static str]> {
+    match tag {
+        "Cyberpunk" => Some(&["cyberpunk", "dystopia", "android", "replicant", "neon", "virtual", "hacker", "cyborg", "a.i.", "matrix", "future", "corporation"]),
+        "Space Opera" => Some(&["space", "galaxy", "planet", "starship", "alien", "empire", "orbit", "interstellar", "cosmos", "universe", "mars", "moon"]),
+        "Dystopian" => Some(&["dystop", "post-apocalyp", "apocalyp", "regime", "wasteland", "totalitarian", "collapse", "survivor", "rebellion"]),
+        "Heist" => Some(&["heist", "robbery", "vault", "thief", "steal", "crew", "bank", "casino", "con artist", "caper", "score"]),
+        "Neo-Noir" => Some(&["noir", "detective", "corrupt", "underworld", "neon", "hitman", "private eye", "shadow", "sinister", "brooding"]),
+        "Mind-Bending" => Some(&["mind", "dream", "time", "reality", "memory", "parallel", "simulation", "loop", "twist", "illusion", "dimension", "consciousness"]),
+        "Psychological" => Some(&["psycholog", "obsession", "paranoia", "sanity", "trauma", "manipulat", "mind", "guilt", "descent", "unravel"]),
+        "Survival" => Some(&["surviv", "stranded", "wilderness", "trapped", "isolated", "escape", "rescue", "shipwreck", "island", "mountain"]),
+        "Dark Comedy" => Some(&["dark", "murder", "satire", "absurd", "bleak", "criminal", "funeral", "twisted", "cynical", "chaos"]),
+        "Feel-Good" => Some(&["heartwarming", "friendship", "dream", "inspire", "joy", "hope", "love", "uplifting", "journey", "kindness", "warm"]),
+        "Anime" => Some(&["anime", "tokyo", "japan", "samurai", "shogun", "mecha", "spirit", "ghibli", "shonen"]),
+        "Martial Arts" => Some(&["martial", "kung fu", "karate", "samurai", "assassin", "fighter", "tournament", "dojo", "sword", "combat"]),
+        "Superhero" => Some(&["superhero", "superpower", "vigilante", "avenger", "mutant", "hero", "villain", "masked", "cape", "powers"]),
+        "Biopic" => Some(&["true story", "biography", "real-life", "legendary", "rise to fame", "life of", "portrait of", "memoir"]),
+        "Sports" => Some(&["championship", "coach", "team", "boxer", "athlete", "olympic", "racing", "football", "basketball", "baseball", "match"]),
+        "Supernatural" => Some(&["ghost", "demon", "haunt", "curse", "spirit", "paranormal", "occult", "possess", "vampire", "witch"]),
+        "Slasher" => Some(&["killer", "masked", "slasher", "stalk", "camp", "bloody", "massacre", "maniac"]),
         _ => None,
     }
 }
@@ -1212,11 +1328,31 @@ fn tmdb_genre_name_from_id(id: u64) -> Option<&'static str> {
     }
 }
 
-fn movie_has_genre(genre_names: &[String], target: &str) -> bool {
-    genre_names.iter().any(|g| {
+fn movie_has_genre(genre_names: &[String], target: &str, title: &str, overview: &str) -> bool {
+    if genre_names.iter().any(|g| {
         g.eq_ignore_ascii_case(target)
             || (target == "Sci-Fi" && g.eq_ignore_ascii_case("Science Fiction"))
-    })
+            || (target == "Musical" && g.eq_ignore_ascii_case("Music"))
+    }) {
+        return true;
+    }
+    // Check mapped base genre + optional sub-genre keywords
+    if let Some(base_id) = tmdb_genre_id_for_tag(target) {
+        if let Some(base_name) = tmdb_genre_name_from_id(base_id) {
+            let has_base = genre_names.iter().any(|g| {
+                g.eq_ignore_ascii_case(base_name)
+                    || (base_name == "Sci-Fi" && g.eq_ignore_ascii_case("Science Fiction"))
+            });
+            if has_base {
+                if let Some(kws) = subgenre_keywords(target) {
+                    let hay = format!("{title} {overview}").to_lowercase();
+                    return kws.iter().any(|kw| hay.contains(kw));
+                }
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn era_date_bounds(era: &str) -> Option<(&'static str, &'static str, u32, u32)> {
@@ -1240,20 +1376,22 @@ fn evaluate_finder_candidate(
     must_acclaimed: bool,
     required_soft_matches: usize,
     genre_names: &[String],
+    title: &str,
+    overview: &str,
     year_num: Option<u32>,
     rating: Option<f64>,
     vote_count: Option<u64>,
 ) -> Option<(Vec<String>, Vec<String>)> {
     // 1. Excluded genres: 0% allowed
     for ex in exclude_genres {
-        if movie_has_genre(genre_names, ex) {
+        if movie_has_genre(genre_names, ex, title, overview) {
             return None;
         }
     }
 
     // 2. Must genres: 100% required
     for mg in must_genres {
-        if !movie_has_genre(genre_names, mg) {
+        if !movie_has_genre(genre_names, mg, title, overview) {
             return None;
         }
     }
@@ -1297,7 +1435,7 @@ fn evaluate_finder_candidate(
     // 5. Soft Match Genres: must match at least half (`ceil(M / 2)`)
     let mut soft_hits = Vec::new();
     for g in match_genres {
-        if movie_has_genre(genre_names, g) {
+        if movie_has_genre(genre_names, g, title, overview) {
             soft_hits.push(g.clone());
         }
     }
@@ -1385,6 +1523,8 @@ pub async fn find_random_movie_by_tags(
                 must_acclaimed,
                 required_matches,
                 &lc.genres,
+                &lc.title,
+                &lc.overview,
                 lc.year,
                 lc.rating,
                 None,
@@ -1530,21 +1670,6 @@ pub async fn find_random_movie_by_tags(
                                 let rating = v.get("voteAverage").and_then(|x| x.as_f64());
                                 let vote_count = v.get("voteCount").and_then(|x| x.as_u64());
 
-                                let Some((soft_hits, rule_hits)) = evaluate_finder_candidate(
-                                    match_genres,
-                                    must_genres,
-                                    exclude_genres,
-                                    must_eras,
-                                    must_acclaimed,
-                                    required_matches,
-                                    &genres,
-                                    year_num,
-                                    rating,
-                                    vote_count,
-                                ) else {
-                                    continue;
-                                };
-
                                 let title = v
                                     .get("title")
                                     .or_else(|| v.get("name"))
@@ -1556,6 +1681,24 @@ pub async fn find_random_movie_by_tags(
                                     .and_then(|x| x.as_str())
                                     .unwrap_or("")
                                     .to_string();
+
+                                let Some((soft_hits, rule_hits)) = evaluate_finder_candidate(
+                                    match_genres,
+                                    must_genres,
+                                    exclude_genres,
+                                    must_eras,
+                                    must_acclaimed,
+                                    required_matches,
+                                    &genres,
+                                    &title,
+                                    &overview,
+                                    year_num,
+                                    rating,
+                                    vote_count,
+                                ) else {
+                                    continue;
+                                };
+
                                 let poster_url = v
                                     .get("posterPath")
                                     .and_then(|x| x.as_str())

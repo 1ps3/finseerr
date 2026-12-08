@@ -510,6 +510,9 @@ pub async fn get_library_page(
     media_filter: &str,
     start_index: u32,
     limit: u32,
+    genres: Option<&[String]>,
+    sort_by: Option<&str>,
+    unwatched_only: bool,
 ) -> Result<PaginatedMedia, String> {
     let base = normalize_base_url(&cfg.jellyfin_url);
     let token = cfg.jellyfin_token.trim();
@@ -523,19 +526,50 @@ pub async fn get_library_page(
         _ => "Movie,Series",
     };
     let page_limit = limit.clamp(12, 60);
+    let (jf_sort, jf_order) = match sort_by.unwrap_or("recent") {
+        "title" => ("SortName", "Ascending"),
+        "year" => ("ProductionYear,SortName", "Descending"),
+        "rating" => ("CommunityRating,SortName", "Descending"),
+        _ => ("DateCreated,SortName", "Descending"),
+    };
+
+    let start_str = start_index.to_string();
+    let limit_str = page_limit.to_string();
+    let mut params: Vec<(&str, String)> = vec![
+        ("Recursive", "true".to_string()),
+        ("IncludeItemTypes", include_types.to_string()),
+        ("Fields", "Overview,ProviderIds,Genres".to_string()),
+        ("SortBy", jf_sort.to_string()),
+        ("SortOrder", jf_order.to_string()),
+        ("StartIndex", start_str),
+        ("Limit", limit_str),
+    ];
+    if unwatched_only {
+        params.push(("Filters", "IsUnplayed".to_string()));
+    }
+    if let Some(glist) = genres {
+        let mapped: Vec<String> = glist
+            .iter()
+            .filter_map(|g| {
+                let s = g.trim();
+                if s.is_empty() {
+                    None
+                } else if s.eq_ignore_ascii_case("Sci-Fi") {
+                    Some("Science Fiction".to_string())
+                } else {
+                    Some(s.to_string())
+                }
+            })
+            .collect();
+        if !mapped.is_empty() {
+            params.push(("Genres", mapped.join("|")));
+        }
+    }
 
     let resp = client
         .get(format!("{base}/Users/{user_id}/Items"))
         .header("Authorization", auth_header(Some(token)))
-        .query(&[
-            ("Recursive", "true"),
-            ("IncludeItemTypes", include_types),
-            ("Fields", "Overview,ProviderIds"),
-            ("SortBy", "DateCreated,SortName"),
-            ("SortOrder", "Descending"),
-            ("StartIndex", &start_index.to_string()),
-            ("Limit", &page_limit.to_string()),
-        ])
+        .query(&params)
         .send()
         .await
         .map_err(|e| format!("Failed to fetch library page: {e}"))?;
