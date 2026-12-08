@@ -12,8 +12,9 @@ use config::{
 };
 use desktop_window::{
     current_window_mode_str, emit_window_state_if_changed, get_system_accent,
-    get_system_appearance, get_window_state, set_window_rect_atomic, sync_native_window_mode,
-    toggle_fullscreen_window, toggle_maximize_window, validate_window_position, CURRENT_WINDOW_IS_FULL,
+    get_system_appearance, get_window_state, set_compact_aspect_lock, set_window_rect_atomic,
+    sync_native_window_mode, toggle_fullscreen_window, toggle_maximize_window,
+    validate_window_position, CURRENT_WINDOW_IS_FULL,
 };
 use reqwest::Client;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,6 +134,7 @@ async fn update_ui_prefs(
     cfg.ui.cinema_ambilight = prefs.cinema_ambilight;
     cfg.ui.skip_intro_and_up_next = prefs.skip_intro_and_up_next;
     cfg.ui.collect_ticket_stubs = prefs.collect_ticket_stubs;
+    cfg.ui.compact_lock_aspect = prefs.compact_lock_aspect;
     cfg.ui.watchlist = prefs.watchlist;
     cfg.ui.ticket_stubs = prefs.ticket_stubs;
     let out = cfg.ui.clone();
@@ -205,7 +207,7 @@ async fn set_window_mode(
         if target_full {
             (cfg.ui.full_bounds.clone(), 1024.0, 640.0, 1320u32, 820u32)
         } else {
-            (cfg.ui.compact_bounds.clone(), 340.0, 192.0, 480u32, 270u32)
+            (cfg.ui.compact_bounds.clone(), 340.0, 136.0, 480u32, 270u32)
         }
     };
 
@@ -946,6 +948,7 @@ pub fn run() {
             update_ui_prefs,
             set_always_on_top,
             set_window_mode,
+            set_compact_aspect_lock,
             minimize_window,
             close_window,
             set_ui_surface_active,

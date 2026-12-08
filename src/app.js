@@ -80,6 +80,7 @@ const state = {
   detailHistory: [],
   windowMode: "full",
   alwaysOnTop: false,
+  compactLockAspect: true,
   jellyfinConnected: false,
   seerrConnected: false,
 
@@ -706,6 +707,68 @@ function goBackFromDetail() {
   }
 }
 
+function getActiveVideoAspectRatio() {
+  const hasMedia = Boolean(state.nowPlaying || state.preshow.active || state.singleTrailerActive);
+  if (!hasMedia) return null;
+  const vw = videoEl.videoWidth;
+  const vh = videoEl.videoHeight;
+  if (vw > 0 && vh > 0) {
+    const ratio = vw / vh;
+    if (Number.isFinite(ratio) && ratio > 0.3 && ratio < 4.5) {
+      return ratio;
+    }
+  }
+  return null;
+}
+
+function syncCompactAspectLockUI() {
+  const locked = Boolean(state.compactLockAspect);
+  const btn = document.getElementById("btnCompactAspectLock");
+  if (btn) {
+    btn.classList.toggle("active", locked);
+    btn.setAttribute("aria-pressed", String(locked));
+    btn.title = locked
+      ? "Aspect Ratio Locked to Video (Click to Unlock)"
+      : "Lock Compact Window to Video Aspect Ratio";
+  }
+  const shell = document.getElementById("appShell");
+  const activeRatio = getActiveVideoAspectRatio();
+  shell?.classList.toggle(
+    "is-aspect-locked",
+    state.windowMode === "compact" && locked && activeRatio !== null
+  );
+}
+
+async function syncCompactAspectLock({ snapNow = false } = {}) {
+  syncCompactAspectLockUI();
+  if (state.windowMode !== "compact") return;
+  const ratio = state.compactLockAspect ? getActiveVideoAspectRatio() : null;
+  try {
+    await invoke("set_compact_aspect_lock", {
+      aspect: ratio,
+      snapNow: Boolean(snapNow && ratio !== null),
+    });
+  } catch (_) {}
+}
+
+async function toggleCompactAspectLock() {
+  state.compactLockAspect = !state.compactLockAspect;
+  if (state.config) {
+    state.config.ui.compactLockAspect = state.compactLockAspect;
+    invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+  }
+  await syncCompactAspectLock({ snapNow: state.compactLockAspect });
+  if (state.compactLockAspect) {
+    const r = getActiveVideoAspectRatio();
+    showToast(
+      r ? `Locked to video aspect ratio (${r.toFixed(2)}:1)` : "Aspect ratio lock armed",
+      "ok"
+    );
+  } else {
+    showToast("Unlocked freeform Compact resize", "ok");
+  }
+}
+
 async function setWindowMode(nextMode) {
   const shell = document.getElementById("appShell");
   try {
@@ -719,8 +782,10 @@ async function setWindowMode(nextMode) {
     shell.classList.toggle("mode-full", applied === "full");
     shell.classList.toggle("mode-compact", applied === "compact");
     if (applied === "compact") {
+      await syncCompactAspectLock({ snapNow: true });
       revealPlayerControls();
     } else if (applied === "full") {
+      syncCompactAspectLockUI();
       const activePane = document.querySelector(`[data-pane="${state.activeView}"]`);
       if (activePane) requestAnimationFrame(() => syncAllSlidingPills(true, activePane));
     }
@@ -2227,6 +2292,7 @@ function exitTimeMachineReel() {
   clearAmbilightCanvases();
   playerStage.classList.remove("has-media", "is-timemachine-mode");
   playerEmpty.hidden = false;
+  syncCompactAspectLock({ snapNow: false });
   if (state.windowMode === "full") {
     selectView("finder", { preserveHistory: true });
   }
@@ -5065,6 +5131,7 @@ async function boot() {
 
   document.getElementById("btnPin").addEventListener("click", togglePin);
   document.getElementById("btnCompactPin").addEventListener("click", togglePin);
+  document.getElementById("btnCompactAspectLock")?.addEventListener("click", toggleCompactAspectLock);
   document.getElementById("btnCompact").addEventListener("click", () => setWindowMode("compact"));
   document.getElementById("btnPlayerMini").addEventListener("click", () => setWindowMode("compact"));
   document.getElementById("btnExpandFull").addEventListener("click", () => setWindowMode("full"));
@@ -5455,6 +5522,7 @@ async function boot() {
     clearAmbilightCanvases();
     playerStage.classList.remove("has-media");
     playerEmpty.hidden = false;
+    syncCompactAspectLock({ snapNow: false });
     selectView("detail", { preserveHistory: true });
   });
 
@@ -5743,6 +5811,12 @@ async function boot() {
     reportProgress("progress");
   });
   videoEl.addEventListener("progress", updateTimelineUI);
+  videoEl.addEventListener("loadedmetadata", () => {
+    syncCompactAspectLock({ snapNow: true });
+  });
+  videoEl.addEventListener("resize", () => {
+    syncCompactAspectLock({ snapNow: true });
+  });
   videoEl.addEventListener("durationchange", () => {
     computeAndRenderTimelineNotches();
     updateTimelineUI();
@@ -5997,7 +6071,9 @@ async function boot() {
     const cfg = await invoke("get_app_config");
     state.config = cfg;
     state.alwaysOnTop = !!cfg.ui.alwaysOnTop;
+    state.compactLockAspect = cfg.ui.compactLockAspect !== false;
     syncPinButtons();
+    syncCompactAspectLockUI();
     if (cfg.ui.theme) {
       themeSelect.value = cfg.ui.theme;
       applyStudioTheme(cfg.ui.theme);

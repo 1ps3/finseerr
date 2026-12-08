@@ -27,6 +27,19 @@ void macos_set_compact_window_style(void *ns_window_ptr, int is_compact) {
             [win setHidesOnDeactivate:NO];
         } else {
             [win setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+            [win setResizeIncrements:NSMakeSize(1.0, 1.0)];
+        }
+    });
+}
+
+void macos_set_window_aspect_ratio(void *ns_window_ptr, double ratio) {
+    if (!ns_window_ptr) return;
+    NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (ratio > 0.25 && ratio < 5.0) {
+            [win setContentAspectRatio:NSMakeSize(ratio * 1000.0, 1000.0)];
+        } else {
+            [win setResizeIncrements:NSMakeSize(1.0, 1.0)];
         }
     });
 }

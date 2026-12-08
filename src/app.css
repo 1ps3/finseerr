@@ -1207,12 +1207,20 @@ html.is-compact-mode body {
 }
 
 .ui-shell.mode-compact {
+  --compact-radius: var(--radius-window, 14px);
   padding: 0 !important;
   overflow: hidden !important;
   background: #040507 !important;
-  border-radius: var(--radius-window, 14px) !important;
+  border-radius: var(--compact-radius) !important;
+  clip-path: inset(0 round var(--compact-radius));
   border: 1px solid rgba(255, 255, 255, 0.16) !important;
   box-shadow: none !important;
+}
+
+/* Match Windows 11 native DWMWCP_ROUND (8px logical) hardware corner clip 1:1 with zero double-border */
+:root[data-platform="windows"] .ui-shell.mode-compact {
+  --compact-radius: 8px;
+  border: 0 !important;
 }
 
 .ui-shell.mode-compact > .ui-topbar,
@@ -1226,6 +1234,7 @@ html.is-compact-mode body {
   padding: 0 !important;
   gap: 0 !important;
   height: 100%;
+  overflow: hidden !important;
 }
 
 .ui-shell.mode-compact .ui-workspace {
@@ -1238,6 +1247,8 @@ html.is-compact-mode body {
   display: flex !important;
   height: 100%;
   gap: 0 !important;
+  overflow: hidden !important;
+  border-radius: var(--compact-radius) !important;
 }
 
 .ui-shell.mode-compact #playerCard,
@@ -1245,8 +1256,25 @@ html.is-compact-mode body {
   margin: 0 !important;
   height: 100% !important;
   border: 0 !important;
-  border-radius: inherit !important;
+  border-radius: var(--compact-radius) !important;
+  clip-path: inset(0 round var(--compact-radius));
   overflow: hidden !important;
+}
+
+.ui-shell.mode-compact .fs-player-stage video {
+  border-radius: var(--compact-radius) !important;
+  clip-path: inset(0 round var(--compact-radius));
+}
+
+.ui-shell.mode-compact.is-aspect-locked .fs-player-stage video {
+  object-fit: cover;
+}
+
+.fs-player-stage:fullscreen,
+.fs-player-stage:fullscreen video {
+  border-radius: 0 !important;
+  clip-path: none !important;
+  object-fit: contain !important;
 }
 
 .ui-shell.mode-compact .fs-video-top {

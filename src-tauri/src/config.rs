@@ -115,6 +115,8 @@ pub struct UiPrefs {
     pub skip_intro_and_up_next: bool,
     #[serde(default = "default_true")]
     pub collect_ticket_stubs: bool,
+    #[serde(default = "default_true")]
+    pub compact_lock_aspect: bool,
     pub watchlist: Vec<WatchlistItem>,
     pub ticket_stubs: Vec<TicketStub>,
     pub full_bounds: WindowBounds,
@@ -139,6 +141,7 @@ impl Default for UiPrefs {
             cinema_ambilight: true,
             skip_intro_and_up_next: true,
             collect_ticket_stubs: true,
+            compact_lock_aspect: true,
             watchlist: Vec::new(),
             ticket_stubs: Vec::new(),
             full_bounds: WindowBounds::default(),

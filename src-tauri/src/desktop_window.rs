@@ -12,10 +12,12 @@
 // - Native macOS monochrome menu bar template icon helper notes (`icon_as_template(true)`)
 
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Position, Size, WebviewWindow};
 
 pub static CURRENT_WINDOW_IS_FULL: AtomicBool = AtomicBool::new(true);
+/// 0 = unlocked; >0 = aspect ratio * 10_000 (e.g. 17778 for 16:9, 23881 for 2.39:1)
+pub static COMPACT_ASPECT_X10000: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +111,18 @@ pub fn macos_sync_window_mode(window: &WebviewWindow, is_full: bool) {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn macos_sync_aspect_ratio(window: &WebviewWindow, ratio: f64) {
+    extern "C" {
+        fn macos_set_window_aspect_ratio(ns_window_ptr: *mut std::ffi::c_void, ratio: f64);
+    }
+    if let Ok(ns_win) = window.ns_window() {
+        unsafe {
+            macos_set_window_aspect_ratio(ns_win, ratio);
+        }
+    }
+}
+
 // ============================================================================
 // Windows 11 Native DWM Framing, Tiling / Snap Detection & Transparent Popups
 // ============================================================================
@@ -151,6 +165,7 @@ pub mod win32_frame {
         fn GetWindowRect(hwnd: *mut c_void, lp_rect: *mut Rect) -> i32;
         fn MonitorFromWindow(hwnd: *mut c_void, dw_flags: u32) -> *mut c_void;
         fn GetMonitorInfoW(h_monitor: *mut c_void, lpmi: *mut MonitorInfo) -> i32;
+        fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
         fn SetWindowPos(
             hwnd: *mut c_void,
             hwnd_insert_after: *mut c_void,
@@ -182,6 +197,31 @@ pub mod win32_frame {
         ) -> i32;
     }
 
+    type SubclassProc = unsafe extern "system" fn(
+        hwnd: *mut c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        uid_subclass: usize,
+        ref_data: usize,
+    ) -> isize;
+
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn SetWindowSubclass(
+            hwnd: *mut c_void,
+            pfn_subclass: SubclassProc,
+            uid_subclass: usize,
+            dw_ref_data: usize,
+        ) -> i32;
+        fn DefSubclassProc(
+            hwnd: *mut c_void,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize;
+    }
+
     const MONITOR_DEFAULTTONEAREST: u32 = 2;
     const DWM_BB_ENABLE: u32 = 0x0000_0001;
     const DWM_BB_BLURREGION: u32 = 0x0000_0002;
@@ -189,9 +229,85 @@ pub mod win32_frame {
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DEFAULT: u32 = 0;
     const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWCP_ROUND: u32 = 2;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
     const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+    const DWM_COMPACT_DARK_BORDER: u32 = 0x002A_2624;
+    const WM_SIZING: u32 = 0x0214;
+    const ASPECT_SUBCLASS_ID: usize = 0xF15E_E220;
+
+    unsafe extern "system" fn aspect_lock_subclass_proc(
+        hwnd: *mut c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        _uid_subclass: usize,
+        _ref_data: usize,
+    ) -> isize {
+        let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if msg == WM_SIZING && !super::CURRENT_WINDOW_IS_FULL.load(Ordering::Relaxed) {
+            let r_x10000 = super::COMPACT_ASPECT_X10000.load(Ordering::Relaxed);
+            if r_x10000 > 0 && lparam != 0 {
+                let ratio = ((r_x10000 as f64) / 10000.0).clamp(0.4, 4.0);
+                let dpi = GetDpiForWindow(hwnd);
+                let scale = if dpi > 0 {
+                    (dpi as f64 / 96.0).max(0.5)
+                } else {
+                    1.0
+                };
+                let min_w = (340.0 * scale).round() as i32;
+                let min_h = (136.0 * scale).round() as i32;
+                let rect = &mut *(lparam as *mut Rect);
+                let edge = (wparam & 0xF) as u32;
+
+                if edge == 3 || edge == 6 {
+                    // Top or bottom pure vertical edge drag
+                    let mut h = (rect.bottom - rect.top).max(min_h);
+                    let mut w = ((h as f64) * ratio).round() as i32;
+                    if w < min_w {
+                        w = min_w;
+                        h = ((w as f64) / ratio).round() as i32;
+                    }
+                    rect.right = rect.left + w;
+                    if edge == 3 {
+                        rect.top = rect.bottom - h;
+                    } else {
+                        rect.bottom = rect.top + h;
+                    }
+                } else {
+                    // Left, right, or any corner drag
+                    let mut w = (rect.right - rect.left).max(min_w);
+                    let mut h = ((w as f64) / ratio).round() as i32;
+                    if h < min_h {
+                        h = min_h;
+                        w = ((h as f64) * ratio).round() as i32;
+                    }
+                    if edge == 1 || edge == 4 || edge == 7 {
+                        rect.left = rect.right - w;
+                    } else {
+                        rect.right = rect.left + w;
+                    }
+                    if edge == 4 || edge == 5 {
+                        rect.top = rect.bottom - h;
+                    } else {
+                        rect.bottom = rect.top + h;
+                    }
+                }
+                return 1;
+            }
+        }
+        res
+    }
+
+    pub fn ensure_aspect_subclass_installed(hwnd: *mut c_void) {
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            let _ = SetWindowSubclass(hwnd, aspect_lock_subclass_proc, ASPECT_SUBCLASS_ID, 0);
+        }
+    }
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
     const SWP_NOZORDER: u32 = 0x0004;
@@ -272,31 +388,50 @@ pub mod win32_frame {
                     std::mem::size_of::<u32>() as u32,
                 );
             } else {
-                let corner = DWMWCP_DONOTROUND;
-                let _ = DwmSetWindowAttribute(
+                // Prefer Windows 11 native DWM hardware-rounded corners (DWMWCP_ROUND = 8px logical):
+                // hardware-clips DirectComposition <video> swapchains so video pixels never poke out of rounded corners!
+                let corner = DWMWCP_ROUND;
+                let hr = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_WINDOW_CORNER_PREFERENCE,
                     (&corner as *const u32).cast(),
                     std::mem::size_of::<u32>() as u32,
                 );
-                let border = DWMWA_COLOR_NONE;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_BORDER_COLOR,
-                    (&border as *const u32).cast(),
-                    std::mem::size_of::<u32>() as u32,
-                );
-
-                let region = CreateRectRgn(0, 0, -1, -1);
-                let bb = DwmBlurBehind {
-                    dw_flags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
-                    f_enable: 1,
-                    h_rgn_blur: region,
-                    f_transition_on_maximized: 0,
-                };
-                let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
-                if !region.is_null() {
-                    let _ = DeleteObject(region);
+                if hr == 0 {
+                    let bb = DwmBlurBehind {
+                        dw_flags: DWM_BB_ENABLE,
+                        f_enable: 0,
+                        h_rgn_blur: std::ptr::null_mut(),
+                        f_transition_on_maximized: 0,
+                    };
+                    let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
+                    let border = DWM_COMPACT_DARK_BORDER;
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_BORDER_COLOR,
+                        (&border as *const u32).cast(),
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                } else {
+                    // Windows 10 fallback (no DWMWA_WINDOW_CORNER_PREFERENCE): transparent frame + CSS clip-path
+                    let border = DWMWA_COLOR_NONE;
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_BORDER_COLOR,
+                        (&border as *const u32).cast(),
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                    let region = CreateRectRgn(0, 0, -1, -1);
+                    let bb = DwmBlurBehind {
+                        dw_flags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                        f_enable: 1,
+                        h_rgn_blur: region,
+                        f_transition_on_maximized: 0,
+                    };
+                    let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
+                    if !region.is_null() {
+                        let _ = DeleteObject(region);
+                    }
                 }
             }
 
@@ -346,8 +481,10 @@ pub mod win32_frame {
 
 #[cfg(target_os = "windows")]
 pub fn win32_sync_dwm_frame(window: &WebviewWindow, native_full_frame: bool) {
-    let _ = window.set_shadow(native_full_frame);
+    // Keep DWM shadow active in both Full and Compact mode so Windows 11 DWMWCP_ROUND renders a clean PiP floating shadow
+    let _ = window.set_shadow(true);
     if let Ok(hwnd) = window.hwnd() {
+        win32_frame::ensure_aspect_subclass_installed(hwnd.0);
         win32_frame::apply_mode_dwm(hwnd.0, native_full_frame);
     }
 }
@@ -358,10 +495,63 @@ pub fn win32_sync_dwm_frame(window: &WebviewWindow, native_full_frame: bool) {
 
 pub fn sync_native_window_mode(window: &WebviewWindow, is_full: bool) {
     CURRENT_WINDOW_IS_FULL.store(is_full, Ordering::Relaxed);
+    if is_full {
+        COMPACT_ASPECT_X10000.store(0, Ordering::Relaxed);
+    }
     #[cfg(target_os = "windows")]
     win32_sync_dwm_frame(window, is_full);
     #[cfg(target_os = "macos")]
     macos_sync_window_mode(window, is_full);
+}
+
+#[tauri::command]
+pub async fn set_compact_aspect_lock(
+    window: WebviewWindow,
+    aspect: Option<f64>,
+    snap_now: bool,
+) -> Result<(), String> {
+    let valid_ratio = aspect.filter(|r| r.is_finite() && *r > 0.25 && *r < 5.0);
+    let encoded = valid_ratio
+        .map(|r| (r.clamp(0.4, 4.0) * 10000.0).round() as u32)
+        .unwrap_or(0);
+    COMPACT_ASPECT_X10000.store(encoded, Ordering::Relaxed);
+
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        win32_frame::ensure_aspect_subclass_installed(hwnd.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    if !CURRENT_WINDOW_IS_FULL.load(Ordering::Relaxed) {
+        macos_sync_aspect_ratio(&window, valid_ratio.unwrap_or(0.0));
+    }
+
+    if snap_now && !CURRENT_WINDOW_IS_FULL.load(Ordering::Relaxed) {
+        if let Some(r) = valid_ratio {
+            let ratio = r.clamp(0.4, 4.0);
+            let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+            let min_w = (340.0 * scale).round() as i32;
+            let min_h = (136.0 * scale).round() as i32;
+
+            if let (Ok(cur_size), Ok(cur_pos)) = (window.outer_size(), window.outer_position()) {
+                let mut target_w = (cur_size.width as i32).max(min_w);
+                let mut target_h = ((target_w as f64) / ratio).round() as i32;
+                if target_h < min_h {
+                    target_h = min_h;
+                    target_w = ((target_h as f64) * ratio).round() as i32;
+                }
+                if (target_w - cur_size.width as i32).abs() > 1
+                    || (target_h - cur_size.height as i32).abs() > 1
+                {
+                    let centered_y = cur_pos.y + ((cur_size.height as i32 - target_h) / 2);
+                    let valid_pos =
+                        validate_window_position(&window, cur_pos.x, centered_y, target_w, target_h);
+                    set_window_rect_atomic(&window, valid_pos, target_w, target_h);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn query_window_state(window: &WebviewWindow) -> WindowFrameState {
