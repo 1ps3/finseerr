@@ -5869,6 +5869,31 @@ async function boot() {
     selectView(state.lastListView || "home");
   });
 
+  const clampFilterPopover = (pop) => {
+    if (!pop || pop.hidden) return;
+    pop.style.left = "";
+    pop.style.right = "0px";
+    pop.style.maxWidth = "";
+    const canvas = document.getElementById("mainCanvasFrame");
+    if (!canvas) return;
+    const cRect = canvas.getBoundingClientRect();
+    const pad = 14;
+    const maxW = Math.max(260, Math.floor(cRect.width - pad * 2));
+    pop.style.maxWidth = `${maxW}px`;
+    const pRect = pop.getBoundingClientRect();
+    if (pRect.left < cRect.left + pad) {
+      // Shift right just enough so the popover sits cleanly inside the left edge of the canvas
+      const shift = Math.ceil(cRect.left + pad - pRect.left);
+      pop.style.right = `${-shift}px`;
+      // Re-check right edge so we never clip on the right either
+      const pRect2 = pop.getBoundingClientRect();
+      if (pRect2.right > cRect.right - pad) {
+        const overflowR = Math.ceil(pRect2.right - (cRect.right - pad));
+        pop.style.right = `${-shift + overflowR}px`;
+      }
+    }
+  };
+
   const bindFilterPopoverToggle = (btnId, popId, renderFn) => {
     const btn = document.getElementById(btnId);
     const pop = document.getElementById(popId);
@@ -5882,12 +5907,18 @@ async function boot() {
         renderFn();
         pop.hidden = false;
         btn.setAttribute("aria-expanded", "true");
+        clampFilterPopover(pop);
       }
     });
   };
   bindFilterPopoverToggle("btnLibraryFilters", "libraryFilterPopover", renderLibraryFilterPopover);
   bindFilterPopoverToggle("btnDiscoverFilters", "discoverFilterPopover", renderDiscoverFilterPopover);
   bindFilterPopoverToggle("btnFinderFilters", "finderFilterPopover", renderFinderFilterPopover);
+
+  window.addEventListener("resize", () => {
+    const openPop = document.querySelector(".fs-filter-popover:not([hidden])");
+    if (openPop) clampFilterPopover(openPop);
+  });
 
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".fs-popover-anchor")) {
