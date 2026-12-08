@@ -673,7 +673,10 @@ function selectView(view, { preserveHistory = false } = {}) {
   });
 
   if (activePane) {
-    requestAnimationFrame(() => syncAllSlidingPills(true, activePane));
+    requestAnimationFrame(() => {
+      syncAllSlidingPills(true, activePane);
+      if (view === "player") sampleAmbilightFrame(true);
+    });
   }
 
   if (view === "discover" && state.seerrConnected && state.discoverItems.length === 0) {
@@ -2221,6 +2224,7 @@ function exitTimeMachineReel() {
   videoEl.removeAttribute("src");
   videoEl.load();
   state.nowPlaying = null;
+  clearAmbilightCanvases();
   playerStage.classList.remove("has-media", "is-timemachine-mode");
   playerEmpty.hidden = false;
   if (state.windowMode === "full") {
@@ -3457,67 +3461,95 @@ function updateTimelineUI() {
 // ============================================================================
 // Theater Ambilight, Double Feature, Skip Intro/Up Next & Pre-Show Trivia
 // ============================================================================
-const ambilightCanvas = document.createElement("canvas");
-ambilightCanvas.width = 12;
-ambilightCanvas.height = 8;
-const ambilightCtx = ambilightCanvas.getContext("2d", { willReadFrequently: true });
 let ambilightTimer = null;
-let ambilightCorsBlocked = false;
+let ambilightPrimed = false;
 
-function sampleAmbilightFrame() {
-  const playerCard = document.getElementById("playerCard");
-  if (!playerCard) return;
-  const enabled =
+function clearAmbilightCanvases() {
+  ambilightPrimed = false;
+  const pane = document.querySelector(".fs-player-pane");
+  pane?.classList.remove("has-ambilight");
+  for (const id of ["ambilightStageCanvas", "ambilightOuterCanvas"]) {
+    const c = document.getElementById(id);
+    if (c) {
+      const ctx = c.getContext("2d");
+      ctx?.clearRect(0, 0, c.width, c.height);
+    }
+  }
+}
+
+function paintAmbilightCanvas(ctx, w, h, vw, vh, alpha) {
+  if (!ctx) return;
+  ctx.save();
+  // Pass 1: full video frame
+  ctx.globalAlpha = Math.min(1, alpha * 0.62);
+  ctx.drawImage(videoEl, 0, 0, vw, vh, 0, 0, w, h);
+  // Pass 2: 12% vertical / 4% horizontal inset crop so 16:9 encodes with baked-in 2.39:1 black bars still project vivid top & bottom colors
+  ctx.globalAlpha = Math.min(1, alpha * 0.62);
+  ctx.drawImage(videoEl, vw * 0.04, vh * 0.12, vw * 0.92, vh * 0.76, 0, 0, w, h);
+  ctx.restore();
+}
+
+function sampleAmbilightFrame(forceImmediate = false) {
+  const pane = document.querySelector(".fs-player-pane");
+  const stageCanvas = document.getElementById("ambilightStageCanvas");
+  const outerCanvas = document.getElementById("ambilightOuterCanvas");
+  if (!pane || !stageCanvas) return;
+
+  const hasActiveMedia = Boolean(state.nowPlaying || state.preshow.active || state.singleTrailerActive);
+  const settingOn =
     state.config?.ui?.cinemaAmbilight !== false &&
-    document.documentElement.dataset.theme !== "liquidglass" &&
-    !document.fullscreenElement &&
-    !document.hidden &&
-    (state.activeView === "player" || state.windowMode === "compact") &&
-    state.nowPlaying &&
-    !videoEl.paused &&
-    !videoEl.ended &&
-    videoEl.readyState >= 2;
+    document.documentElement.dataset.theme !== "liquidglass";
 
-  if (!enabled) {
-    if (state.config?.ui?.cinemaAmbilight === false) {
-      playerCard.classList.remove("has-ambilight");
+  if (!settingOn || !hasActiveMedia) {
+    if (pane.classList.contains("has-ambilight")) {
+      clearAmbilightCanvases();
     }
     return;
   }
 
-  playerCard.classList.add("has-ambilight");
+  const visibleInUi =
+    state.activeView === "player" ||
+    state.windowMode === "compact" ||
+    Boolean(document.fullscreenElement);
 
-  if (!ambilightCorsBlocked && ambilightCtx) {
-    try {
-      ambilightCtx.drawImage(videoEl, 0, 0, 12, 8);
-      const { data } = ambilightCtx.getImageData(0, 0, 12, 8);
-      let r = 0, g = 0, b = 0, n = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        r += data[i];
-        g += data[i + 1];
-        b += data[i + 2];
-        n++;
-      }
-      if (n > 0) {
-        const hex = rgbToVibrantHex(r / n, g / n, b / n);
-        playerCard.style.setProperty("--ambilight-color", hex);
-        return;
-      }
-    } catch (_) {
-      ambilightCorsBlocked = true;
-    }
+  if (!visibleInUi || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) {
+    return;
   }
 
-  // Graceful CORS fallback: use the active movie's vibrant poster color
-  const fallback =
-    (state.nowPlaying?.posterUrl && posterColorCache.get(state.nowPlaying.posterUrl)) ||
-    "#6e56cf";
-  playerCard.style.setProperty("--ambilight-color", fallback);
+  if (!forceImmediate && (document.hidden || videoEl.paused || videoEl.ended)) {
+    return;
+  }
+
+  const vw = videoEl.videoWidth;
+  const vh = videoEl.videoHeight;
+  const stageW = playerStage.clientWidth;
+  const stageH = playerStage.clientHeight;
+  if (stageW > 0 && stageH > 0) {
+    const scale = Math.min(stageW / vw, stageH / vh);
+    const fitW = Math.round(vw * scale);
+    const fitH = Math.round(vh * scale);
+    // Size the blurred stage canvas right behind the fitted video rectangle so light radiates naturally outward from the movie's true edges
+    stageCanvas.style.width = `${fitW + 150}px`;
+    stageCanvas.style.height = `${fitH + 150}px`;
+  }
+
+  const alpha = forceImmediate || !ambilightPrimed ? 1.0 : 0.34;
+  try {
+    paintAmbilightCanvas(stageCanvas.getContext("2d"), stageCanvas.width, stageCanvas.height, vw, vh, alpha);
+    if (outerCanvas && state.windowMode === "full" && !document.fullscreenElement) {
+      paintAmbilightCanvas(outerCanvas.getContext("2d"), outerCanvas.width, outerCanvas.height, vw, vh, alpha);
+    }
+    ambilightPrimed = true;
+    pane.classList.add("has-ambilight");
+  } catch (_) {}
 }
 
 function startAmbilightPoller() {
   if (ambilightTimer) return;
-  ambilightTimer = setInterval(sampleAmbilightFrame, 190);
+  ambilightTimer = setInterval(() => sampleAmbilightFrame(false), 110);
+  window.addEventListener("resize", () => {
+    if (!document.hidden) sampleAmbilightFrame(true);
+  });
 }
 
 function syncDoubleFeatureBadge() {
@@ -4837,7 +4869,7 @@ async function playJellyfinItem(itemId, metaHint = null) {
     state.iceCream.active = false;
     state.sessionStartedAt = Date.now();
     state.stubMintedForItemId = null;
-    ambilightCorsBlocked = false;
+    ambilightPrimed = false;
     cancelUpNextCountdown(false);
     closeDoubleFeatureIntermission();
     syncDoubleFeatureBadge();
@@ -4953,7 +4985,7 @@ function hydrateSettingsForm(cfg) {
   swAmbi.classList.toggle("on", ambiOn);
   swAmbi.setAttribute("aria-checked", String(ambiOn));
   if (!ambiOn) {
-    document.getElementById("playerCard")?.classList.remove("has-ambilight");
+    clearAmbilightCanvases();
   }
 
   const swSkip = document.getElementById("swSkipIntroUpNext");
@@ -5018,6 +5050,7 @@ async function boot() {
 
   themeSelect.addEventListener("change", () => {
     applyStudioTheme(themeSelect.value);
+    sampleAmbilightFrame(true);
     if (state.config) {
       state.config.ui.theme = themeSelect.value;
       invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
@@ -5419,6 +5452,7 @@ async function boot() {
     videoEl.removeAttribute("src");
     videoEl.load();
     state.nowPlaying = null;
+    clearAmbilightCanvases();
     playerStage.classList.remove("has-media");
     playerEmpty.hidden = false;
     selectView("detail", { preserveHistory: true });
@@ -5471,20 +5505,36 @@ async function boot() {
     }
   });
 
-  // Scrubber timeline
+  // Scrubber timeline (with stage-edge clamping so chapter/time tooltips never clip off-screen)
   const ratioFromPointer = (clientX) => {
     const rect = timelineBar.getBoundingClientRect();
     if (rect.width <= 0) return 0;
     return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
   };
 
+  const positionTimelineTooltip = (ratio, dur) => {
+    timelineTooltip.textContent = formatTimelineTooltipAt(ratio * dur, dur);
+    timelineTooltip.hidden = false;
+    const barRect = timelineBar.getBoundingClientRect();
+    const stageRect = playerStage.getBoundingClientRect();
+    if (barRect.width <= 0 || stageRect.width <= 0) {
+      timelineTooltip.style.left = `${ratio * 100}%`;
+      return;
+    }
+    const tipW = timelineTooltip.offsetWidth;
+    const margin = 8;
+    const desiredX = barRect.left + ratio * barRect.width;
+    const minX = stageRect.left + margin + tipW / 2;
+    const maxX = Math.max(minX, stageRect.right - margin - tipW / 2);
+    const clampedLocalX = Math.min(maxX, Math.max(minX, desiredX)) - barRect.left;
+    timelineTooltip.style.left = `${clampedLocalX}px`;
+  };
+
   timelineBar.addEventListener("mousemove", (e) => {
     const dur = getEffectiveDuration();
     if (dur <= 0) return;
     const ratio = ratioFromPointer(e.clientX);
-    timelineTooltip.hidden = false;
-    timelineTooltip.style.left = `${ratio * 100}%`;
-    timelineTooltip.textContent = formatTimelineTooltipAt(ratio * dur, dur);
+    positionTimelineTooltip(ratio, dur);
     if (state.isScrubbing) {
       timelineFill.style.width = `${ratio * 100}%`;
       timelineThumb.style.left = `${ratio * 100}%`;
@@ -5504,6 +5554,7 @@ async function boot() {
     const ratio = ratioFromPointer(e.clientX);
     timelineFill.style.width = `${ratio * 100}%`;
     timelineThumb.style.left = `${ratio * 100}%`;
+    positionTimelineTooltip(ratio, dur);
   });
 
   timelineBar.addEventListener("pointermove", (e) => {
@@ -5513,9 +5564,7 @@ async function boot() {
     const ratio = ratioFromPointer(e.clientX);
     timelineFill.style.width = `${ratio * 100}%`;
     timelineThumb.style.left = `${ratio * 100}%`;
-    timelineTooltip.hidden = false;
-    timelineTooltip.style.left = `${ratio * 100}%`;
-    timelineTooltip.textContent = formatTimelineTooltipAt(ratio * dur, dur);
+    positionTimelineTooltip(ratio, dur);
     timeReadout.textContent = `${fmtTime(ratio * dur)} / ${fmtTime(dur)}`;
   });
 
@@ -5623,7 +5672,11 @@ async function boot() {
 
       // Keep companion M4A audio in frame-accurate lockstep during 1080p trailer streams
       if (state.companionAudioActive && trailerAudioEl) {
-        if (evName === "play" || evName === "playing") {
+        if (evName === "loadeddata" || evName === "seeked" || evName === "playing" || evName === "pause") {
+        sampleAmbilightFrame(true);
+      }
+
+      if (evName === "play" || evName === "playing") {
           if (Math.abs((trailerAudioEl.currentTime || 0) - (videoEl.currentTime || 0)) > 0.14) {
             trailerAudioEl.currentTime = videoEl.currentTime || 0;
           }
@@ -5633,6 +5686,10 @@ async function boot() {
         } else if (evName === "seeking" || evName === "seeked") {
           trailerAudioEl.currentTime = videoEl.currentTime || 0;
         }
+      }
+
+      if (evName === "loadeddata" || evName === "seeked" || evName === "playing" || evName === "pause") {
+        sampleAmbilightFrame(true);
       }
 
       if (evName === "play" || evName === "playing") {
@@ -5867,12 +5924,14 @@ async function boot() {
     const sw = e.currentTarget;
     const on = sw.classList.toggle("on");
     sw.setAttribute("aria-checked", String(on));
-    if (!on) {
-      document.getElementById("playerCard")?.classList.remove("has-ambilight");
-    }
     if (state.config) {
       state.config.ui.cinemaAmbilight = on;
       invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+    if (!on) {
+      clearAmbilightCanvases();
+    } else {
+      sampleAmbilightFrame(true);
     }
   });
 

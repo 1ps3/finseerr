@@ -584,10 +584,54 @@
 /* ============================================================================
    5. Modern In-Video Cinema Player (YouTube / Netflix / Jellyfin Web Style)
    ============================================================================ */
+.ui-shell.mode-full .ui-topbar,
+.ui-shell.mode-full .ui-dock {
+  position: relative;
+  z-index: 3;
+}
+
+.ui-shell.mode-full:has(.fs-player-pane:not([hidden])) .ui-body,
+.ui-shell.mode-full:has(.fs-player-pane:not([hidden])) .ui-workspace,
+.ui-shell.mode-full .fs-player-pane {
+  overflow: visible;
+}
+
+.fs-player-pane {
+  position: relative;
+}
+
+.fs-ambilight-outer-wrap {
+  position: absolute;
+  inset: -26px;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 520ms ease;
+}
+
+.ui-shell.mode-compact .fs-ambilight-outer-wrap {
+  display: none !important;
+}
+
+.fs-ambilight-outer-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: blur(36px) saturate(1.85) brightness(0.92);
+  transform: translateZ(0);
+}
+
 #playerCard {
+  position: relative;
+  z-index: 2;
   padding: 0 !important;
   background: #040507 !important;
   overflow: hidden;
+}
+
+.ui-shell.mode-full #playerCard {
+  margin: 4px 6px 6px;
+  height: calc(100% - 10px);
 }
 
 .fs-player-stage {
@@ -597,8 +641,36 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-  background: #000000;
+  background: #030406;
   user-select: none;
+}
+
+.fs-ambilight-stage-canvas {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 112%;
+  height: 112%;
+  transform: translate(-50%, -50%) translateZ(0);
+  z-index: 1;
+  pointer-events: none;
+  filter: blur(42px) saturate(1.75) brightness(0.76);
+  opacity: 0;
+  transition: opacity 520ms ease;
+}
+
+.fs-ambilight-stage-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 88% 82% at 50% 50%,
+    rgba(3, 4, 6, 0.08) 38%,
+    rgba(3, 4, 6, 0.68) 100%
+  );
+  opacity: 0;
+  transition: opacity 520ms ease;
 }
 
 .fs-player-stage.is-idle-cursor {
@@ -606,11 +678,13 @@
 }
 
 .fs-player-stage video {
+  position: relative;
+  z-index: 2;
   width: 100%;
   height: 100%;
   object-fit: contain;
   display: block;
-  background: #000000;
+  background: transparent;
 }
 
 /* Deterministic pure-CSS Play <-> Pause SVG toggle (never relies on SVGElement.hidden) */
@@ -903,7 +977,11 @@
 .fs-timeline-tooltip {
   position: absolute;
   bottom: 22px;
+  left: 0;
   transform: translateX(-50%);
+  max-width: calc(100% + 8px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 3px 7px;
   border-radius: 5px;
   background: rgba(12, 14, 18, 0.92);
@@ -914,6 +992,7 @@
   font-weight: 700;
   pointer-events: none;
   white-space: nowrap;
+  z-index: 4;
 }
 
 /* Bottom Control Buttons Row */
@@ -922,12 +1001,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 
 .fs-controls-group {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+}
+
+.fs-controls-group:last-child {
+  flex-shrink: 0;
 }
 
 .fs-icon-btn {
@@ -1157,7 +1242,8 @@ html.is-compact-mode body {
 
 .ui-shell.mode-compact #playerCard,
 .ui-shell.mode-compact .fs-player-stage {
-  height: 100%;
+  margin: 0 !important;
+  height: 100% !important;
   border: 0 !important;
   border-radius: inherit !important;
   overflow: hidden !important;
@@ -2138,12 +2224,20 @@ html.is-compact-mode body {
 /* ============================================================================
    10. Ambilight, Trivia Slides, Skip Intro / Up Next, Double Feature, Bracket & Ticket Stubs
    ============================================================================ */
-:root:not([data-theme="liquidglass"]) #playerCard.has-ambilight {
-  transition: --ambilight-color 480ms ease, box-shadow 480ms ease, border-color 480ms ease;
-  border-color: color-mix(in srgb, var(--ambilight-color) 36%, var(--border));
-  box-shadow:
-    inset 0 0 28px -10px color-mix(in srgb, var(--ambilight-color) 32%, transparent),
-    0 0 36px -14px color-mix(in srgb, var(--ambilight-color) 42%, transparent);
+:root:not([data-theme="liquidglass"]) .fs-player-pane.has-ambilight .fs-ambilight-outer-wrap {
+  opacity: 0.72;
+}
+
+:root:not([data-theme="liquidglass"]) .fs-player-pane.has-ambilight .fs-ambilight-stage-canvas {
+  opacity: 0.94;
+}
+
+:root:not([data-theme="liquidglass"]) .fs-player-pane.has-ambilight .fs-ambilight-stage-vignette {
+  opacity: 1;
+}
+
+:root:not([data-theme="liquidglass"]) .fs-player-pane.has-ambilight #playerCard {
+  border-color: rgba(255, 255, 255, 0.14);
 }
 
 .fs-icecream-trivia {
