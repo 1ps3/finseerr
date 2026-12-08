@@ -13,7 +13,7 @@ import {
 } from "./desktop-kit/app-helpers.js";
 import { checkForGithubUpdate, triggerAppUpdate } from "./desktop-kit/updater.js";
 
-const APP_VERSION = "0.3.0";
+const APP_VERSION = "0.4.0";
 
 function getHumanThemes() {
   const visible = getVisibleThemes();

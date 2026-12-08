@@ -1,6 +1,6 @@
 [package]
 name = "finseerr"
-version = "0.3.0"
+version = "0.4.0"
 description = "Unified Jellyfin & Seerr Desktop Client"
 authors = ["JR"]
 edition = "2021"
