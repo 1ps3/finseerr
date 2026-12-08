@@ -2788,16 +2788,22 @@ function selectInspectorItem(item) {
 
   if (item.posterUrl) {
     const posterBox = body.querySelector(".fs-inspector-poster");
-    getPosterColor(item.posterUrl).then((color) => {
+    const applyInspectorColor = (color) => {
       if (!color || state.selectedItem?.key !== item.key) return;
       if (posterBox) {
         posterBox.style.boxShadow = `0 6px 20px -4px color-mix(in srgb, ${color} 55%, transparent)`;
       }
-      const activeCard = document.querySelector(`[data-pane="${state.activeView}"] .fs-reactive-card`);
-      if (activeCard) {
-        applyReactiveCardGlow(activeCard, color);
+      if (inspectorCard) {
+        applyReactiveCardGlow(inspectorCard, color);
       }
-    });
+    };
+    if (posterColorCache.has(item.posterUrl)) {
+      applyInspectorColor(posterColorCache.get(item.posterUrl));
+    }
+    getPosterColor(item.posterUrl).then(applyInspectorColor);
+  } else if (inspectorCard) {
+    inspectorCard.style.removeProperty("--card-glow");
+    inspectorCard.style.removeProperty("--card-accent");
   }
 
   const actions = body.querySelector('[data-role="inspector-actions"]');

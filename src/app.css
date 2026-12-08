@@ -7,6 +7,18 @@
   display: none !important;
 }
 
+@property --poster-glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: rgba(56, 189, 248, 0.45);
+}
+
+@property --card-glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: rgba(56, 189, 248, 0.45);
+}
+
 /* Match Windows native frame background to Human Kit v3 --hi-shell-bg (excluding compact/tray) */
 :root[data-platform="windows"]:not(.is-compact-mode):not(.tray-menu-page):not(.ui-tray-page),
 :root[data-platform="windows"]:not(.is-compact-mode):not(.tray-menu-page):not(.ui-tray-page) body,
@@ -180,6 +192,12 @@ html.is-snapped body {
 .fs-inspector-card {
   padding: 14px 16px;
   flex-shrink: 0;
+}
+
+:root:not([data-theme="liquidglass"]) #dockInspectorSection {
+  transition:
+    --card-glow 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 280ms ease;
 }
 
 .fs-inspector-head {
@@ -462,6 +480,7 @@ html.is-snapped body {
 
 .fs-media-card {
   --st: var(--glow-cyan);
+  --poster-glow: var(--st);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -471,8 +490,8 @@ html.is-snapped body {
   border: 1px solid var(--border);
   background-color: var(--bg-card);
   background-image: radial-gradient(
-    90% 58px at 50% 100%,
-    color-mix(in srgb, var(--st) 20%, transparent) 0%,
+    95% 66px at 50% 100%,
+    color-mix(in srgb, var(--poster-glow) 25%, transparent) 0%,
     transparent 100%
   );
   background-repeat: no-repeat;
@@ -482,6 +501,11 @@ html.is-snapped body {
   text-align: left;
   color: inherit;
   overflow: hidden;
+  transition:
+    --poster-glow 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    box-shadow 220ms ease;
 }
 
 .fs-media-card[data-status="progress"] {
@@ -498,45 +522,38 @@ html.is-snapped body {
 }
 .fs-media-card[data-status="neutral"] {
   --st: var(--glow-cyan);
-  background-image: none;
 }
 
-.fs-media-card[data-status="neutral"]:hover {
+:root[data-light-ui="true"] .fs-media-card {
   background-image: radial-gradient(
-    90% 58px at 50% 100%,
-    color-mix(in srgb, var(--st) 18%, transparent) 0%,
-    transparent 100%
-  );
-}
-
-:root[data-light-ui="true"] .fs-media-card:not([data-status="neutral"]) {
-  background-image: radial-gradient(
-    90% 54px at 50% 100%,
-    color-mix(in srgb, var(--st) 11%, transparent) 0%,
-    transparent 100%
-  );
-}
-
-:root[data-light-ui="true"] .fs-media-card[data-status="neutral"]:hover {
-  background-image: radial-gradient(
-    90% 54px at 50% 100%,
-    color-mix(in srgb, var(--st) 10%, transparent) 0%,
+    95% 60px at 50% 100%,
+    color-mix(in srgb, var(--poster-glow) 13%, transparent) 0%,
     transparent 100%
   );
 }
 
 :root:not([data-theme="liquidglass"]) .fs-media-card:hover {
-  border-color: color-mix(in srgb, var(--st) 52%, var(--border-strong));
+  border-color: color-mix(in srgb, var(--poster-glow) 54%, var(--border-strong));
+  background-image: radial-gradient(
+    105% 78px at 50% 100%,
+    color-mix(in srgb, var(--poster-glow) 32%, transparent) 0%,
+    transparent 100%
+  );
   box-shadow:
     0 14px 28px rgba(0, 0, 0, 0.36),
-    0 0 20px color-mix(in srgb, var(--st) 18%, transparent);
+    0 0 22px color-mix(in srgb, var(--poster-glow) 22%, transparent);
   z-index: 2;
 }
 
 :root[data-light-ui="true"]:not([data-theme="liquidglass"]) .fs-media-card:hover {
+  background-image: radial-gradient(
+    105% 70px at 50% 100%,
+    color-mix(in srgb, var(--poster-glow) 17%, transparent) 0%,
+    transparent 100%
+  );
   box-shadow:
     0 10px 22px rgba(24, 24, 27, 0.1),
-    0 0 16px color-mix(in srgb, var(--st) 14%, transparent);
+    0 0 18px color-mix(in srgb, var(--poster-glow) 16%, transparent);
 }
 
 :root[data-theme="liquidglass"] .fs-media-card::before {
@@ -544,9 +561,9 @@ html.is-snapped body {
 }
 
 .fs-media-card.is-selected {
-  border-color: color-mix(in srgb, var(--st) 68%, var(--text-primary));
+  border-color: color-mix(in srgb, var(--poster-glow) 68%, var(--text-primary));
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--st) 42%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--poster-glow) 44%, transparent),
     0 10px 24px rgba(0, 0, 0, 0.28);
 }
 
