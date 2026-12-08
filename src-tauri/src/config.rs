@@ -87,6 +87,14 @@ fn default_audio_language() -> String {
     "eng".to_string()
 }
 
+fn default_subtitle_size() -> u32 {
+    100
+}
+
+fn default_subtitle_color() -> String {
+    "#ffffff".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -117,6 +125,12 @@ pub struct UiPrefs {
     pub collect_ticket_stubs: bool,
     #[serde(default = "default_true")]
     pub compact_lock_aspect: bool,
+    #[serde(default = "default_subtitle_size")]
+    pub subtitle_size_pct: u32,
+    #[serde(default)]
+    pub subtitle_offset_ms: i32,
+    #[serde(default = "default_subtitle_color")]
+    pub subtitle_color: String,
     pub watchlist: Vec<WatchlistItem>,
     pub ticket_stubs: Vec<TicketStub>,
     pub full_bounds: WindowBounds,
@@ -126,7 +140,7 @@ pub struct UiPrefs {
 impl Default for UiPrefs {
     fn default() -> Self {
         Self {
-            theme: "stealth".to_string(),
+            theme: "obsidian".to_string(),
             always_on_top: false,
             active_tab: "home".to_string(),
             default_audio_language: "eng".to_string(),
@@ -142,6 +156,9 @@ impl Default for UiPrefs {
             skip_intro_and_up_next: true,
             collect_ticket_stubs: true,
             compact_lock_aspect: true,
+            subtitle_size_pct: 100,
+            subtitle_offset_ms: 0,
+            subtitle_color: "#ffffff".to_string(),
             watchlist: Vec::new(),
             ticket_stubs: Vec::new(),
             full_bounds: WindowBounds::default(),

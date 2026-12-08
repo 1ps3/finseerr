@@ -1,30 +1,34 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="obsidian">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FinSeerr</title>
   <link rel="stylesheet" href="./studio-theme.css" />
+  <link rel="stylesheet" href="./human-kit/human-theme.css" />
   <link rel="stylesheet" href="./app.css" />
 </head>
 <body>
-  <div id="appShell" class="ui-shell mode-full">
-    <!-- 46px Balanced Topbar -->
-    <header class="ui-topbar" data-tauri-drag-region>
-      <div class="ui-topbar-left" data-tauri-drag-region>
-        <span class="ui-pill" id="telemetryPill">Setup Required</span>
+  <div id="appShell" class="hi-shell mode-full">
+    <!-- Soft Outer-Shell Topbar (Zero sharp bottom divider!) -->
+    <header class="hi-topbar" data-tauri-drag-region>
+      <div class="fs-topbar-brand" data-tauri-drag-region>
+        <span class="fs-brand-mark" aria-hidden="true"></span>
+        <span class="fs-brand-name" data-tauri-drag-region>FinSeerr</span>
+        <span class="fs-status-pill" id="telemetryPill">Setup required</span>
       </div>
 
-      <nav class="ui-nav-tabs" id="mainNav" aria-label="Main Navigation">
-        <button type="button" class="ui-nav-item active" data-view="home">Library</button>
-        <button type="button" class="ui-nav-item" data-view="discover">Discover</button>
-        <button type="button" class="ui-nav-item" data-view="finder">Find a Movie</button>
-        <button type="button" class="ui-nav-item" data-view="requests">Requests</button>
-        <button type="button" class="ui-nav-item" data-view="player">Player</button>
-        <button type="button" class="ui-nav-item" data-view="settings">Settings</button>
+      <!-- Real .ui-seg-group auto-wired to GPU FLIP sliding pill -->
+      <nav class="ui-seg-group" id="mainNav" data-pill-key="main-nav" aria-label="Main Navigation">
+        <button type="button" class="ui-seg-btn active" data-view="home">Library</button>
+        <button type="button" class="ui-seg-btn" data-view="discover">Discover</button>
+        <button type="button" class="ui-seg-btn" data-view="finder">Find a Movie</button>
+        <button type="button" class="ui-seg-btn" data-view="requests">Requests</button>
+        <button type="button" class="ui-seg-btn" data-view="player">Player</button>
+        <button type="button" class="ui-seg-btn" data-view="settings">Settings</button>
       </nav>
 
-      <div class="ui-topbar-right">
+      <div class="fs-topbar-right">
         <div class="ui-win-controls">
           <button type="button" class="ui-win-btn" id="btnPin" title="Pin Always on Top" aria-label="Pin Always on Top" aria-pressed="false">
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -57,245 +61,304 @@
       </div>
     </header>
 
-    <div class="ui-body">
-      <main class="ui-workspace is-locked-pane" id="mainWorkspace">
-        <!-- LIBRARY VIEW (Viewport-locked card with internal scroll) -->
-        <div class="ui-stack fs-fill-pane" data-pane="home">
-          <section class="ui-card fs-reactive-card" id="libraryCard">
-            <div class="ui-card-head">
-              <div class="ui-card-title-group">
-                <h2 class="ui-card-title">Jellyfin Library</h2>
-                <span class="ui-subtag" id="libraryCountTag">NOT CONNECTED</span>
+    <div class="hi-body">
+      <!-- Left Soft Sidebar (Transparent, zero right border) -->
+      <aside class="hi-sidebar" id="appSidebar" aria-label="Library &amp; Movie Night Navigation">
+        <div class="fs-sidebar-groups">
+          <div>
+            <div class="hi-eyebrow fs-sidebar-eyebrow">Browse</div>
+            <div class="fs-sidebar-list">
+              <button type="button" class="hi-nav-item active" data-side-action="lib:all">
+                <span>All Library</span>
+                <span class="ui-readout fs-side-count" id="sideCountLib">0</span>
+              </button>
+              <button type="button" class="hi-nav-item" data-side-action="lib:movie">
+                <span>Movies</span>
+              </button>
+              <button type="button" class="hi-nav-item" data-side-action="lib:tv">
+                <span>TV Series</span>
+              </button>
+              <button type="button" class="hi-nav-item" data-side-action="view:discover">
+                <span>Discover</span>
+              </button>
+              <button type="button" class="hi-nav-item" data-side-action="view:requests">
+                <span>Requests</span>
+                <span class="ui-readout fs-side-count" id="sideCountReq">0</span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div class="hi-eyebrow fs-sidebar-eyebrow">Movie Night</div>
+            <div class="fs-sidebar-list">
+              <button type="button" class="hi-nav-item" data-side-action="finder:matcher">
+                <span class="fs-side-dot-label"><span class="fs-side-dot" style="background: var(--glow-cyan);"></span>Matcher</span>
+              </button>
+              <button type="button" class="hi-nav-item" data-side-action="finder:bracket">
+                <span class="fs-side-dot-label"><span class="fs-side-dot" style="background: var(--glow-purple);"></span>Showdown (8)</span>
+              </button>
+              <button type="button" class="hi-nav-item" data-side-action="finder:timemachine">
+                <span class="fs-side-dot-label"><span class="fs-side-dot" style="background: var(--glow-amber);"></span>Time Machine</span>
+              </button>
+              <button type="button" class="hi-nav-item" data-side-action="finder:stubs">
+                <span class="fs-side-dot-label"><span class="fs-side-dot" style="background: var(--glow-green);"></span>Ticket Stubs</span>
+                <span class="ui-readout fs-side-count" id="sideCountStubs">0</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="fs-sidebar-health" id="sidebarServerCard">
+          <span class="fs-sidebar-health-text" id="sidebarServerText">Not connected</span>
+          <span class="fs-side-dot" id="sidebarServerDot"></span>
+        </div>
+      </aside>
+
+      <!-- Soft Floating Inset Canvas (13px radius, wired to initHumanScroll()) -->
+      <main class="hi-canvas" id="mainWorkspace">
+        <!-- =================================================================
+             VIEW 1: JELLYFIN LIBRARY
+             ================================================================= -->
+        <div class="fs-view-pane" data-pane="home">
+          <div class="fs-view-head">
+            <div>
+              <h1 class="ui-view-title">Library</h1>
+              <div class="ui-subtag" id="libraryCountTag">Not connected</div>
+            </div>
+            <div class="fs-toolbar">
+              <div class="ui-seg-group" id="libraryFilterSeg" data-pill-key="library-filter">
+                <button type="button" class="ui-seg-btn active" data-filter="all">All</button>
+                <button type="button" class="ui-seg-btn" data-filter="movie">Movies</button>
+                <button type="button" class="ui-seg-btn" data-filter="tv">Series</button>
               </div>
-              <div class="fs-toolbar">
-                <div class="ui-seg-group" id="libraryFilterSeg" data-pill-key="library-filter">
-                  <button type="button" class="ui-seg-btn active" data-filter="all">All</button>
-                  <button type="button" class="ui-seg-btn" data-filter="movie">Movies</button>
-                  <button type="button" class="ui-seg-btn" data-filter="tv">Series</button>
-                </div>
-                <div class="fs-search-box">
-                  <svg class="fs-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-                    <circle cx="7" cy="7" r="4.6" />
-                    <line x1="10.5" y1="10.5" x2="14" y2="14" />
+              <div class="fs-search-box">
+                <svg class="fs-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                  <circle cx="7" cy="7" r="4.6" />
+                  <line x1="10.5" y1="10.5" x2="14" y2="14" />
+                </svg>
+                <input type="text" class="fs-search-input" id="librarySearchInput" placeholder="Search library…" />
+                <button type="button" class="fs-search-clear" id="btnLibrarySearchClear" title="Clear search" aria-label="Clear search" hidden>
+                  <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                    <path d="M4 4l8 8M12 4l-8 8" />
                   </svg>
-                  <input type="text" class="fs-search-input" id="librarySearchInput" placeholder="Filter or search library…" />
-                  <button type="button" class="fs-search-clear" id="btnLibrarySearchClear" title="Clear search" aria-label="Clear search" hidden>
-                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                      <path d="M4 4l8 8M12 4l-8 8" />
-                    </svg>
-                  </button>
-                </div>
-                <button type="button" class="ui-btn" id="btnRefreshLibrary">Refresh</button>
+                </button>
               </div>
+              <button type="button" class="ui-btn" id="btnRefreshLibrary">Refresh</button>
             </div>
+          </div>
 
-            <div class="fs-card-scroll" id="libraryScroll">
-              <div id="libraryGrid" class="fs-poster-grid">
-                <div class="fs-empty-hint">Connect your Jellyfin server in Settings to browse and watch your library.</div>
+          <!-- Earned Cyan Glow Card for Continue Watching / Active Sessions -->
+          <section class="ui-card glow-cyan fs-continue-card" id="continueHeroSection" hidden>
+            <div class="ui-card-head">
+              <div>
+                <div class="hi-eyebrow">In Progress</div>
+                <h2 class="ui-card-title">Continue Watching</h2>
               </div>
-              <div class="fs-scroll-sentinel" id="librarySentinel"></div>
+              <span class="fs-badge cyan" id="continueHeroCount">0 active</span>
             </div>
+            <div class="fs-continue-rail" id="continueHeroRail"></div>
           </section>
+
+          <div id="libraryGrid" class="fs-poster-grid">
+            <div class="fs-empty-hint">Connect your Jellyfin server in Settings to browse and watch your library.</div>
+          </div>
+          <div class="fs-scroll-sentinel" id="librarySentinel"></div>
         </div>
 
-        <!-- DISCOVER (SEERR) VIEW (Viewport-locked card with internal scroll) -->
-        <div class="ui-stack fs-fill-pane" data-pane="discover" hidden>
-          <section class="ui-card fs-reactive-card" id="discoverCard">
-            <div class="ui-card-head">
-              <div class="ui-card-title-group">
-                <h2 class="ui-card-title">Seerr Discover</h2>
-                <span class="ui-subtag" id="discoverTag">TRENDING · TMDB MATCHED</span>
+        <!-- =================================================================
+             VIEW 2: SEERR DISCOVER
+             ================================================================= -->
+        <div class="fs-view-pane" data-pane="discover" hidden>
+          <div class="fs-view-head">
+            <div>
+              <h1 class="ui-view-title">Discover</h1>
+              <div class="ui-subtag" id="discoverTag">Trending · Matched with library</div>
+            </div>
+            <div class="fs-toolbar">
+              <div class="ui-seg-group" id="discoverCatSeg" data-pill-key="discover-cat">
+                <button type="button" class="ui-seg-btn active" data-cat="trending">Trending</button>
+                <button type="button" class="ui-seg-btn" data-cat="movies">Movies</button>
+                <button type="button" class="ui-seg-btn" data-cat="tv">Series</button>
+                <button type="button" class="ui-seg-btn" data-cat="upcoming">Upcoming</button>
               </div>
-              <div class="fs-toolbar">
-                <div class="ui-seg-group" id="discoverCatSeg" data-pill-key="discover-cat">
-                  <button type="button" class="ui-seg-btn active" data-cat="trending">Trending</button>
-                  <button type="button" class="ui-seg-btn" data-cat="movies">Movies</button>
-                  <button type="button" class="ui-seg-btn" data-cat="tv">Series</button>
-                  <button type="button" class="ui-seg-btn" data-cat="upcoming">Upcoming</button>
-                </div>
-                <div class="fs-search-box">
-                  <svg class="fs-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-                    <circle cx="7" cy="7" r="4.6" />
-                    <line x1="10.5" y1="10.5" x2="14" y2="14" />
+              <div class="fs-search-box">
+                <svg class="fs-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                  <circle cx="7" cy="7" r="4.6" />
+                  <line x1="10.5" y1="10.5" x2="14" y2="14" />
+                </svg>
+                <input type="text" class="fs-search-input" id="seerrSearchInput" placeholder="Search movies &amp; shows…" />
+                <button type="button" class="fs-search-clear" id="btnSeerrSearchClear" title="Clear search" aria-label="Clear search" hidden>
+                  <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                    <path d="M4 4l8 8M12 4l-8 8" />
                   </svg>
-                  <input type="text" class="fs-search-input" id="seerrSearchInput" placeholder="Search movies &amp; shows…" />
-                  <button type="button" class="fs-search-clear" id="btnSeerrSearchClear" title="Clear search" aria-label="Clear search" hidden>
-                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                      <path d="M4 4l8 8M12 4l-8 8" />
-                    </svg>
-                  </button>
-                </div>
-                <button type="button" class="ui-btn" id="btnRefreshDiscover">Refresh</button>
+                </button>
               </div>
+              <button type="button" class="ui-btn" id="btnRefreshDiscover">Refresh</button>
             </div>
+          </div>
 
-            <div class="fs-card-scroll" id="discoverScroll">
-              <div id="discoverGrid" class="fs-poster-grid">
-                <div class="fs-empty-hint">Connect Seerr (Jellyseerr / Overseerr) in Settings to browse &amp; request titles.</div>
-              </div>
-              <div class="fs-scroll-sentinel" id="discoverSentinel"></div>
-            </div>
-          </section>
+          <div id="discoverGrid" class="fs-poster-grid">
+            <div class="fs-empty-hint">Connect Seerr (Jellyseerr / Overseerr) in Settings to browse &amp; request titles.</div>
+          </div>
+          <div class="fs-scroll-sentinel" id="discoverSentinel"></div>
         </div>
 
-        <!-- FIND A MOVIE (Matcher | 8-Movie Showdown Bracket | Time Machine Reel | Cinema Ticket Stubs) -->
-        <div class="ui-stack fs-fill-pane" data-pane="finder" hidden>
-          <section class="ui-card fs-reactive-card" id="finderCard">
-            <div class="ui-card-head">
-              <div class="ui-card-title-group">
-                <h2 class="ui-card-title">Find a Movie</h2>
-                <span class="ui-subtag" id="finderThresholdTag">0 TAGS SELECTED · SURPRISE ROLL</span>
+        <!-- =================================================================
+             VIEW 3: FIND A MOVIE (Matcher | Showdown | Time Machine | Stubs)
+             ================================================================= -->
+        <div class="fs-view-pane" data-pane="finder" hidden>
+          <div class="fs-view-head">
+            <div>
+              <h1 class="ui-view-title">Find a Movie</h1>
+              <div class="ui-subtag" id="finderThresholdTag">0 tags selected · Surprise roll</div>
+            </div>
+            <div class="fs-toolbar">
+              <div class="ui-seg-group" id="finderModeSeg" data-pill-key="finder-mode">
+                <button type="button" class="ui-seg-btn active" data-mode="matcher">Matcher</button>
+                <button type="button" class="ui-seg-btn" data-mode="bracket">Showdown (8)</button>
+                <button type="button" class="ui-seg-btn" data-mode="timemachine">Time Machine</button>
+                <button type="button" class="ui-seg-btn" data-mode="stubs">Ticket Stubs</button>
               </div>
-              <div class="fs-toolbar">
-                <div class="ui-seg-group" id="finderModeSeg" data-pill-key="finder-mode">
-                  <button type="button" class="ui-seg-btn active" data-mode="matcher">Matcher</button>
-                  <button type="button" class="ui-seg-btn" data-mode="bracket">Showdown (8)</button>
-                  <button type="button" class="ui-seg-btn" data-mode="timemachine">Time Machine</button>
-                  <button type="button" class="ui-seg-btn" data-mode="stubs">Ticket Stubs</button>
-                </div>
-                <div class="ui-seg-group" id="finderScopeSeg" data-pill-key="finder-scope">
-                  <button type="button" class="ui-seg-btn active" data-scope="all">All</button>
-                  <button type="button" class="ui-seg-btn" data-scope="download">To Download</button>
-                  <button type="button" class="ui-seg-btn" data-scope="library">In Library</button>
-                </div>
-                <button type="button" class="ui-btn" id="btnFinderClearTags">Clear</button>
-                <button type="button" class="ui-btn is-accent" id="btnFinderRoll">Find Random Movie</button>
+              <div class="ui-seg-group" id="finderScopeSeg" data-pill-key="finder-scope">
+                <button type="button" class="ui-seg-btn active" data-scope="all">All</button>
+                <button type="button" class="ui-seg-btn" data-scope="download">To Download</button>
+                <button type="button" class="ui-seg-btn" data-scope="library">In Library</button>
+              </div>
+              <button type="button" class="ui-btn" id="btnFinderClearTags">Clear</button>
+              <button type="button" class="ui-btn is-accent" id="btnFinderRoll">Find Random Movie</button>
+            </div>
+          </div>
+
+          <div class="fs-finder-layout">
+            <!-- Shared Tag & Strict-Rule Matrix inside a Quiet Well -->
+            <div class="hi-well fs-finder-tags-box" id="finderTagsBox">
+              <div class="fs-finder-tags-head">
+                <span class="ui-field-label">Genres — 1 click: Match (≥50% pool) · 2 clicks: ★ Must contain · Right-click: ✕ Exclude</span>
+                <span class="ui-subtag" id="finderHistoryTag">0 rolled</span>
+              </div>
+              <div class="fs-finder-tags-grid" id="finderTagsGrid"></div>
+
+              <div class="fs-finder-rules-divider"></div>
+              <div class="fs-finder-tags-head">
+                <span class="ui-field-label">Era &amp; Rating Rules — Strict must-match filters</span>
+                <span class="hi-eyebrow">Always Enforced</span>
+              </div>
+              <div class="fs-finder-tags-grid" id="finderRulesGrid"></div>
+            </div>
+
+            <!-- Sub-Mode 1: Random Matcher Result -->
+            <div class="fs-finder-result-host" id="finderResultHost">
+              <div class="fs-finder-empty">
+                <div class="ui-card-title">Movie Night Recommender</div>
+                <div class="ui-row-desc">Click genres once for your <strong>≥50% Match</strong> pool, click twice to lock a <strong>★ Must</strong> genre (or right-click to <strong>✕ Exclude</strong>), add any strict <strong>Era / 7.5+</strong> filters, and roll.</div>
               </div>
             </div>
 
-            <div class="fs-card-scroll" id="finderScroll">
-              <div class="fs-finder-layout">
-                <!-- Shared Tag & Strict-Rule Matrix (used by Matcher & 8-Movie Showdown Bracket) -->
-                <div class="fs-finder-tags-box" id="finderTagsBox">
-                  <div class="fs-finder-tags-head">
-                    <span class="ui-field-label">Genres — 1 click: Match (≥50% pool) · 2 clicks: ★ Must contain · Right-click: ✕ Exclude</span>
-                    <span class="ui-subtag" id="finderHistoryTag">0 ROLLED</span>
-                  </div>
-                  <div class="fs-finder-tags-grid" id="finderTagsGrid"></div>
+            <!-- Sub-Mode 2: 8-Movie Showdown Bracket -->
+            <div class="fs-bracket-host" id="finderBracketHost" hidden>
+              <div class="fs-finder-empty">
+                <div class="ui-card-title">8-Movie Showdown Bracket</div>
+                <div class="ui-row-desc">Set your genres or rules above (or leave empty for a surprise tournament), then start an 8-movie head-to-head bracket.</div>
+                <button type="button" class="ui-btn is-accent" id="btnStartBracketInline" style="margin-top: 6px;">Start 8-Movie Showdown</button>
+              </div>
+            </div>
 
-                  <div class="fs-finder-rules-divider"></div>
-                  <div class="fs-finder-tags-head">
-                    <span class="ui-field-label">Era &amp; Rating Rules — Strict Must-Match Filters</span>
-                    <span class="ui-subtag">ALWAYS ENFORCED</span>
-                  </div>
-                  <div class="fs-finder-tags-grid" id="finderRulesGrid"></div>
+            <!-- Sub-Mode 3: Time Machine Endless Era Trailer Reel -->
+            <div class="fs-timemachine-host" id="finderTimeMachineHost" hidden>
+              <div class="hi-well fs-finder-tags-box">
+                <div class="fs-finder-tags-head">
+                  <span class="ui-field-label">Pick a cinema era or exact year for an endless 1080p theatrical trailer reel</span>
+                  <span class="fs-badge cyan" id="tmYearBadge">Year 1999</span>
                 </div>
-
-                <!-- Sub-Mode 1: Random Matcher Result -->
-                <div class="fs-finder-result-host" id="finderResultHost">
-                  <div class="fs-finder-empty">
-                    <div class="ui-card-title">Steam-Style Movie Recommender</div>
-                    <div class="ui-row-desc">Click genres once for your <strong>≥50% Match</strong> pool, click twice to lock a <strong>★ Must</strong> genre (or right-click to <strong>✕ Exclude</strong>), add any strict <strong>Era / 7.5+</strong> filters, and roll!</div>
-                  </div>
+                <div class="fs-finder-tags-grid" id="tmDecadePresets">
+                  <button type="button" class="fs-tag-chip" data-tm-year="1984">80s Classic (1984)</button>
+                  <button type="button" class="fs-tag-chip" data-tm-year="1994">Golden 90s (1994)</button>
+                  <button type="button" class="fs-tag-chip is-match" data-tm-year="1999">Peak 1999</button>
+                  <button type="button" class="fs-tag-chip" data-tm-year="2007">2000s (2007)</button>
+                  <button type="button" class="fs-tag-chip" data-tm-year="2014">2010s (2014)</button>
+                  <button type="button" class="fs-tag-chip" data-tm-year="2024">Modern (2024)</button>
                 </div>
-
-                <!-- Sub-Mode 2: 8-Movie Showdown Bracket -->
-                <div class="fs-bracket-host" id="finderBracketHost" hidden>
-                  <div class="fs-finder-empty">
-                    <div class="ui-card-title">8-Movie Showdown Bracket</div>
-                    <div class="ui-row-desc">Set your genres or rules above (or leave empty for a pure surprise tournament), then click <strong>Start 8-Movie Showdown</strong> to settle movie night head-to-head!</div>
-                    <button type="button" class="ui-btn is-accent" id="btnStartBracketInline" style="margin-top: 6px;">Start 8-Movie Showdown</button>
-                  </div>
+                <div class="ui-field-row" style="margin-top: 6px;">
+                  <span class="ui-field-label">Exact Year</span>
+                  <span class="ui-readout" id="tmYearReadout">1999</span>
                 </div>
-
-                <!-- Sub-Mode 3: Time Machine Endless Era Trailer Reel -->
-                <div class="fs-timemachine-host" id="finderTimeMachineHost" hidden>
-                  <div class="fs-finder-tags-box">
-                    <div class="fs-finder-tags-head">
-                      <span class="ui-field-label">Pick a Cinema Era or Exact Year for an Endless 1080p Theatrical Trailer Reel</span>
-                      <span class="ui-subtag" id="tmYearBadge">YEAR 1999</span>
-                    </div>
-                    <div class="fs-finder-tags-grid" id="tmDecadePresets">
-                      <button type="button" class="fs-tag-chip" data-tm-year="1984">80s Classic (1984)</button>
-                      <button type="button" class="fs-tag-chip" data-tm-year="1994">Golden 90s (1994)</button>
-                      <button type="button" class="fs-tag-chip is-match" data-tm-year="1999">Peak 1999</button>
-                      <button type="button" class="fs-tag-chip" data-tm-year="2007">2000s (2007)</button>
-                      <button type="button" class="fs-tag-chip" data-tm-year="2014">2010s (2014)</button>
-                      <button type="button" class="fs-tag-chip" data-tm-year="2024">Modern (2024)</button>
-                    </div>
-                    <div class="ui-field-row" style="margin-top: 4px;">
-                      <span class="ui-field-label">Exact Year Dial</span>
-                      <span class="ui-readout" id="tmYearReadout">1999</span>
-                    </div>
-                    <input type="range" class="ui-slider fs-full-width-slider" id="tmYearSlider" min="1975" max="2026" step="1" value="1999" data-reset-value="1999" />
-                    <div class="fs-toolbar" style="justify-content: space-between; margin-top: 6px;">
-                      <span class="ui-row-desc">While trailers roll, click Watch Now, Download, or + Watchlist right from the Inspector dock.</span>
-                      <button type="button" class="ui-btn is-accent" id="btnLaunchTimeMachine">▶ Launch Time Machine Reel</button>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Sub-Mode 4: Cinema Ticket Stubs Scrapbook -->
-                <div class="fs-stubs-host" id="finderStubsHost" hidden>
-                  <div class="fs-detail-sec-head">
-                    <span class="fs-detail-sec-title">Movie Night Ticket Stubs</span>
-                    <span class="ui-subtag" id="finderStubsCount">0 STUBS</span>
-                  </div>
-                  <div class="fs-stubs-grid" id="finderStubsGrid"></div>
-                </div>
-
-                <div class="fs-detail-section" id="finderWatchlistSection" hidden>
-                  <div class="fs-detail-sec-head">
-                    <span class="fs-detail-sec-title">Saved Watchlist</span>
-                    <span class="ui-subtag" id="finderWatchlistCount">0 SAVED</span>
-                  </div>
-                  <div class="fs-poster-grid" id="finderWatchlistGrid"></div>
+                <input type="range" class="ui-slider fs-full-width-slider" id="tmYearSlider" min="1975" max="2026" step="1" value="1999" data-reset-value="1999" />
+                <div class="fs-toolbar" style="justify-content: space-between; margin-top: 8px;">
+                  <span class="ui-row-desc">While trailers roll, click Watch Now, Request, or + Watchlist right from the Inspector.</span>
+                  <button type="button" class="ui-btn is-accent" id="btnLaunchTimeMachine">Launch Time Machine</button>
                 </div>
               </div>
             </div>
-          </section>
+
+            <!-- Sub-Mode 4: Cinema Ticket Stubs Scrapbook -->
+            <div class="fs-stubs-host" id="finderStubsHost" hidden>
+              <div class="fs-detail-sec-head">
+                <span class="ui-card-title">Movie Night Ticket Stubs</span>
+                <span class="ui-subtag" id="finderStubsCount">0 stubs</span>
+              </div>
+              <div class="fs-stubs-grid" id="finderStubsGrid"></div>
+            </div>
+
+            <div class="fs-detail-section" id="finderWatchlistSection" hidden>
+              <div class="fs-detail-sec-head">
+                <span class="ui-card-title">Saved Watchlist</span>
+                <span class="ui-subtag" id="finderWatchlistCount">0 saved</span>
+              </div>
+              <div class="fs-poster-grid" id="finderWatchlistGrid"></div>
+            </div>
+          </div>
         </div>
 
-        <!-- REQUESTS (SEERR) VIEW (Viewport-locked card with internal scroll) -->
-        <div class="ui-stack fs-fill-pane" data-pane="requests" hidden>
-          <section class="ui-card fs-reactive-card" id="requestsCard">
-            <div class="ui-card-head">
-              <div class="ui-card-title-group">
-                <h2 class="ui-card-title">Requested Media</h2>
-                <span class="ui-subtag" id="requestsTag">SEERR QUEUE</span>
-              </div>
-              <div class="fs-toolbar">
-                <div class="ui-seg-group" id="requestsFilterSeg" data-pill-key="requests-filter">
-                  <button type="button" class="ui-seg-btn active" data-filter="all">All</button>
-                  <button type="button" class="ui-seg-btn" data-filter="available">Available</button>
-                  <button type="button" class="ui-seg-btn" data-filter="processing">Processing</button>
-                  <button type="button" class="ui-seg-btn" data-filter="pending">Pending</button>
-                </div>
-                <button type="button" class="ui-btn" id="btnRefreshRequests">Refresh</button>
-              </div>
+        <!-- =================================================================
+             VIEW 4: REQUESTED MEDIA (SEERR)
+             ================================================================= -->
+        <div class="fs-view-pane" data-pane="requests" hidden>
+          <div class="fs-view-head">
+            <div>
+              <h1 class="ui-view-title">Requests</h1>
+              <div class="ui-subtag" id="requestsTag">Seerr queue</div>
             </div>
+            <div class="fs-toolbar">
+              <div class="ui-seg-group" id="requestsFilterSeg" data-pill-key="requests-filter">
+                <button type="button" class="ui-seg-btn active" data-filter="all">All</button>
+                <button type="button" class="ui-seg-btn" data-filter="available">Available</button>
+                <button type="button" class="ui-seg-btn" data-filter="processing">Processing</button>
+                <button type="button" class="ui-seg-btn" data-filter="pending">Pending</button>
+              </div>
+              <button type="button" class="ui-btn" id="btnRefreshRequests">Refresh</button>
+            </div>
+          </div>
 
-            <div class="fs-card-scroll" id="requestsScroll">
-              <div id="requestsList" class="fs-req-list">
-                <div class="fs-empty-hint">Your requested movies and shows will appear here — click Play on any available item.</div>
-              </div>
-              <div class="fs-scroll-sentinel" id="requestsSentinel"></div>
+          <div class="hi-well fs-req-well">
+            <div id="requestsList" class="fs-req-list">
+              <div class="fs-empty-hint">Your requested movies and shows will appear here — click Play on any available item.</div>
             </div>
-          </section>
+          </div>
+          <div class="fs-scroll-sentinel" id="requestsSentinel"></div>
         </div>
 
-        <!-- MEDIA DETAIL VIEW (Full Seerr + Jellyfin Info: Backdrop, Trailer, Cast, Episodes, Similar) -->
-        <div class="ui-stack fs-fill-pane" data-pane="detail" hidden>
-          <section class="ui-card fs-reactive-card" id="detailCard">
-            <div class="ui-card-head">
-              <div class="fs-toolbar">
-                <button type="button" class="ui-btn" id="btnDetailBack">← Back</button>
-                <div class="ui-card-title-group">
-                  <h2 class="ui-card-title" id="detailHeaderTitle">Details</h2>
-                  <span class="ui-subtag" id="detailHeaderSubtag">MEDIA INFO</span>
-                </div>
+        <!-- =================================================================
+             VIEW 5: MEDIA DETAIL VIEW
+             ================================================================= -->
+        <div class="fs-view-pane" data-pane="detail" hidden>
+          <div class="fs-view-head">
+            <div class="fs-toolbar">
+              <button type="button" class="ui-btn" id="btnDetailBack">← Back</button>
+              <div>
+                <h1 class="ui-view-title" id="detailHeaderTitle">Details</h1>
+                <div class="ui-subtag" id="detailHeaderSubtag">Media info</div>
               </div>
-              <div class="fs-toolbar" id="detailHeaderActions"></div>
             </div>
+            <div class="fs-toolbar" id="detailHeaderActions"></div>
+          </div>
 
-            <div class="fs-card-scroll" id="detailScroll">
-              <div id="detailBody"></div>
-            </div>
-          </section>
+          <div id="detailBody"></div>
         </div>
 
-        <!-- PLAYER VIEW (100% In-Video Overlay Cinema Player; also powers Compact Mini Player!) -->
-        <div class="ui-stack fs-fill-pane fs-player-pane" data-pane="player" hidden>
+        <!-- =================================================================
+             VIEW 6: CINEMA PLAYER (Also powers Compact Mini Player!)
+             ================================================================= -->
+        <div class="fs-player-pane" data-pane="player" hidden>
           <div class="fs-ambilight-outer-wrap" aria-hidden="true">
             <canvas class="fs-ambilight-outer-canvas" id="ambilightOuterCanvas" width="32" height="18"></canvas>
           </div>
@@ -317,20 +380,20 @@
 
               <!-- Native Picture-in-Picture Active Stage Curtain -->
               <div class="fs-pip-curtain" id="pipCurtain" hidden>
-                <span class="ui-pill">PICTURE-IN-PICTURE ACTIVE</span>
+                <span class="fs-badge cyan">Picture-in-Picture Active</span>
                 <div class="ui-card-title">Playing in Floating PiP Window</div>
-                <div class="ui-row-desc">You can browse Library, Discover, or Find a Movie while watching.</div>
+                <div class="ui-row-desc">Browse Library, Discover, or Find a Movie while watching.</div>
                 <button type="button" class="ui-btn is-accent" id="btnExitPipHere" style="margin-top: 4px;">Return Video Here</button>
               </div>
 
-              <!-- Cinema Pre-Show Loading Curtain (shown only briefly while first 1080p stream resolves) -->
+              <!-- Cinema Pre-Show Loading Curtain -->
               <div class="fs-preshow-loading" id="preshowLoading" hidden>
-                <span class="fs-preshow-kicker" id="preshowKicker">CINEMA PRE-SHOW · 1080P HD</span>
+                <span class="fs-preshow-kicker" id="preshowKicker">Cinema Pre-Show · 1080p HD</span>
                 <div class="ui-card-title" id="preshowLoadingTitle">Dimming the lights…</div>
                 <div class="ui-row-desc" id="preshowLoadingDesc">Preparing 1080p theatrical previews</div>
               </div>
 
-              <!-- Classic Cinema "Feature Presentation" Fade-to-Black Bumper (with Movie Poster Card!) -->
+              <!-- Classic Cinema "Feature Presentation" Bumper -->
               <div class="fs-bumper-overlay" id="featureBumperOverlay" hidden>
                 <div class="fs-bumper-inner">
                   <span class="fs-bumper-pre">AND NOW</span>
@@ -347,28 +410,22 @@
                 </div>
               </div>
 
-              <!-- Cute Ice Cream Break Intermission Overlay (Quick Smooth Fade after Instant Pause) -->
+              <!-- Cute Ice Cream Break Intermission Overlay -->
               <div class="fs-icecream-overlay" id="iceCreamOverlay" hidden>
                 <div class="fs-icecream-card">
                   <div class="fs-icecream-art" aria-hidden="true">
                     <svg width="68" height="78" viewBox="0 0 68 78" fill="none">
-                      <!-- Sparkles -->
                       <path d="M11 18l1.8 3.7L16.5 23.5l-3.7 1.8L11 29l-1.8-3.7L5.5 23.5l3.7-1.8L11 18z" fill="#FDE68A" opacity="0.9"/>
                       <path d="M57 12l1.3 2.7L61 16l-2.7 1.3L57 20l-1.3-2.7L53 16l2.7-1.3L57 12z" fill="#F9A8D4" opacity="0.9"/>
-                      <!-- Waffle Cone -->
                       <path d="M22 43L34 73L46 43H22Z" fill="#E59A4C" stroke="#F6AD55" stroke-width="1.5" stroke-linejoin="round"/>
                       <path d="M25.5 51L39.5 43M28.5 59L43.5 50M31.5 66.5L40.5 61M42.5 51L28.5 43M39.5 59L24.5 50" stroke="#B76E22" stroke-width="1.2" stroke-linecap="round" opacity="0.65"/>
-                      <!-- Vanilla Bottom Scoop -->
                       <circle cx="27" cy="36" r="10.5" fill="#FFFBEB"/>
                       <circle cx="41" cy="36" r="10.5" fill="#FEF3C7"/>
-                      <!-- Strawberry Top Scoop -->
                       <circle cx="34" cy="24" r="12.5" fill="#F472B6"/>
                       <path d="M22 25.5c2.5 3 5.5 1 8 2.5s4.5 3.5 7.5 1.5 5.5-2 8.5-.5" stroke="#FBCFE8" stroke-width="2" stroke-linecap="round" opacity="0.7"/>
-                      <!-- Cute Sprinkles -->
                       <line x1="29" y1="19" x2="31" y2="20.5" stroke="#FEF08A" stroke-width="2" stroke-linecap="round"/>
                       <line x1="38" y1="21" x2="40" y2="19.5" stroke="#A7F3D0" stroke-width="2" stroke-linecap="round"/>
                       <line x1="33" y1="27" x2="35.5" y2="27" stroke="#BAE6FD" stroke-width="2" stroke-linecap="round"/>
-                      <!-- Cherry on Top -->
                       <path d="M34 11.5C35 6.5 39.5 4 43 4.5" stroke="#4ADE80" stroke-width="1.8" stroke-linecap="round"/>
                       <circle cx="34" cy="12" r="4.5" fill="#EF4444"/>
                       <circle cx="32.6" cy="10.6" r="1.2" fill="#FCA5A5"/>
@@ -378,20 +435,20 @@
                   <h3 class="fs-icecream-title">Treat Yourself!</h3>
                   <div class="ui-row-desc" id="iceCreamSceneLabel">Paused right on the scene cut — zero frames missed</div>
                   <div class="fs-icecream-stats">
-                    <span class="ui-pill" id="iceCreamTimerPill">Break: 0:00</span>
-                    <span class="ui-pill" id="iceCreamEndsPill">Ends at --:--</span>
+                    <span class="fs-badge" id="iceCreamTimerPill">Break: 0:00</span>
+                    <span class="fs-badge" id="iceCreamEndsPill">Ends at --:--</span>
                   </div>
                   <div class="fs-icecream-trivia" id="iceCreamTriviaLine" hidden></div>
                   <div class="fs-icecream-actions">
-                    <button type="button" class="ui-btn is-accent" id="btnResumeIceCream">▶ Resume Movie</button>
+                    <button type="button" class="ui-btn is-accent" id="btnResumeIceCream">Resume Movie</button>
                   </div>
                 </div>
               </div>
 
-              <!-- Retro Pre-Show Trivia Slide Overlay (toggleable in Settings) -->
+              <!-- Retro Pre-Show Trivia Slide Overlay -->
               <div class="fs-trivia-overlay" id="preshowTriviaOverlay" hidden>
                 <div class="fs-trivia-card">
-                  <span class="fs-preshow-kicker" id="triviaKicker">CINEMA TRIVIA</span>
+                  <span class="fs-preshow-kicker" id="triviaKicker">Cinema Trivia</span>
                   <div class="fs-bumper-rule"></div>
                   <div class="fs-trivia-body" id="triviaFactText"></div>
                   <div class="fs-trivia-hint">Click anywhere to continue</div>
@@ -401,7 +458,7 @@
               <!-- Double Feature Intermission Overlay -->
               <div class="fs-double-overlay" id="doubleFeatureOverlay" hidden>
                 <div class="fs-double-card">
-                  <span class="fs-preshow-kicker">DOUBLE FEATURE · INTERMISSION</span>
+                  <span class="fs-preshow-kicker">Double Feature · Intermission</span>
                   <div class="fs-bumper-feature-card" style="margin-top: 4px;">
                     <div class="fs-bumper-poster" id="doubleNextPoster"></div>
                     <div class="fs-bumper-card-info">
@@ -410,45 +467,40 @@
                     </div>
                   </div>
                   <div class="fs-icecream-actions" style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center;">
-                    <button type="button" class="ui-btn is-accent" id="btnDoubleStartNow">▶ Start Late Show Now</button>
+                    <button type="button" class="ui-btn is-accent" id="btnDoubleStartNow">Start Late Show Now</button>
                     <button type="button" class="ui-btn" id="btnDoubleTrailers">Roll Trailers First</button>
                     <button type="button" class="ui-btn" id="btnDoubleCancel">Cancel</button>
                   </div>
                 </div>
               </div>
 
-              <!-- Floating Skip Intro Pill (TV Shows — toggleable in Settings) -->
+              <!-- Floating Skip Intro Pill -->
               <button type="button" class="fs-skip-intro-btn" id="btnSkipIntro" hidden>Skip Intro ⏭</button>
 
-              <!-- Floating Up Next Episode Countdown Card (TV Shows — toggleable in Settings) -->
+              <!-- Floating Up Next Episode Countdown Card -->
               <div class="fs-upnext-card" id="upNextCard" hidden>
                 <div class="fs-upnext-head">
-                  <span class="ui-subtag" id="upNextCountdownTag">NEXT EPISODE IN 10S</span>
+                  <span class="hi-eyebrow" id="upNextCountdownTag">Next episode in 10s</span>
                   <button type="button" class="fs-search-clear" id="btnUpNextCancel" title="Cancel auto-play" aria-label="Cancel auto-play">✕</button>
                 </div>
                 <div class="fs-upnext-title" id="upNextTitle">Next Episode</div>
-                <button type="button" class="ui-btn ui-btn--sm is-accent" id="btnUpNextPlayNow">▶ Play Next Episode</button>
+                <button type="button" class="ui-btn ui-btn--sm is-accent" id="btnUpNextPlayNow">Play Next Episode</button>
               </div>
 
-              <!-- Top In-Video Bar (Title + MPV / Mini Player / Compact Window Controls) -->
+              <!-- Top In-Video Bar -->
               <div class="fs-video-top" id="videoTopBar" data-tauri-drag-region>
                 <div class="fs-video-title-wrap" data-tauri-drag-region>
                   <div class="fs-video-title" id="playerTitle" data-tauri-drag-region>No Media Playing</div>
-                  <div class="fs-video-sub" id="playerSubtitle">IDLE</div>
+                  <div class="fs-video-sub" id="playerSubtitle">Idle</div>
                 </div>
 
                 <div class="fs-video-top-actions">
-                  <!-- Double Feature Queued Indicator -->
                   <button type="button" class="ui-btn ui-btn--sm fs-feature-only" id="btnDoubleQueuedPill" hidden title="Click to clear queued Double Feature"></button>
-                  <!-- Pre-Show Action Buttons (shown inside our own player top bar during Cinema Pre-Show!) -->
                   <button type="button" class="ui-btn ui-btn--sm fs-preshow-only" id="btnPreshowNext">Next Trailer</button>
-                  <button type="button" class="ui-btn ui-btn--sm is-accent fs-preshow-only" id="btnPreshowStartMovie">▶ Start Movie</button>
-                  <!-- Time Machine Endless Reel Buttons -->
+                  <button type="button" class="ui-btn ui-btn--sm is-accent fs-preshow-only" id="btnPreshowStartMovie">Start Movie</button>
                   <button type="button" class="ui-btn ui-btn--sm fs-timemachine-only" id="btnTmNext">Next Trailer</button>
                   <button type="button" class="ui-btn ui-btn--sm is-accent fs-timemachine-only" id="btnTmExit">Exit Time Machine</button>
-                  <!-- Single Detail Trailer Return Button -->
                   <button type="button" class="ui-btn ui-btn--sm fs-single-trailer-only" id="btnTrailerBackToDetail">← Back to Details</button>
-                  <!-- Feature Movie MPV Button -->
                   <button type="button" class="ui-btn ui-btn--sm fs-full-only fs-feature-only" id="btnPlayerMpv">Open in MPV</button>
                   <!-- Compact Mode Window Buttons -->
                   <button type="button" class="ui-win-btn fs-compact-only active" id="btnCompactAspectLock" title="Aspect Ratio Locked to Video (Click to Unlock)" aria-label="Lock to Video Aspect Ratio" aria-pressed="true">
@@ -500,15 +552,12 @@
                 <div class="fs-caption-text" id="captionText"></div>
               </div>
 
-              <!-- In-Player Closed Captions (CC) Popover -->
+              <!-- In-Player Popovers -->
               <div class="fs-player-popover" id="ccPopover" hidden></div>
-
-              <!-- In-Player Settings Gear (Quality / Audio / Speed) Popover -->
               <div class="fs-player-popover" id="gearPopover" hidden></div>
 
               <!-- Bottom In-Video Scrubber & Transport Bar -->
               <div class="fs-video-bottom" id="videoBottomBar">
-                <!-- Interactive Scrubber Timeline (with Jellyfin Chapter/Scene Notches) -->
                 <div class="fs-timeline" id="timelineBar" role="slider" aria-label="Seek timeline" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0">
                   <div class="fs-timeline-tooltip" id="timelineTooltip" hidden>0:00</div>
                   <div class="fs-timeline-track">
@@ -519,7 +568,6 @@
                   </div>
                 </div>
 
-                <!-- Transport & Settings Buttons -->
                 <div class="fs-controls-row">
                   <div class="fs-controls-group">
                     <button type="button" class="fs-icon-btn" id="btnBarPlayPause" title="Play / Pause (Space)" aria-label="Play or Pause">
@@ -574,7 +622,6 @@
                   </div>
 
                   <div class="fs-controls-group">
-                    <!-- Closed Captions (CC) Button -->
                     <button type="button" class="fs-icon-btn fs-feature-only" id="btnCcMenu" title="Subtitles / Closed Captions (C)" aria-label="Subtitles and Closed Captions">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="2" y="5" width="20" height="14" rx="2.5" />
@@ -583,19 +630,16 @@
                       </svg>
                     </button>
 
-                    <!-- Quality / Audio / Speed Settings Gear -->
                     <button type="button" class="fs-icon-btn fs-feature-only" id="btnGearMenu" title="Quality, Audio &amp; Playback Speed" aria-label="Playback Settings">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                         <circle cx="12" cy="12" r="3" />
                         <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                       </svg>
-                      <span id="qualityBadgeText">AUTO</span>
+                      <span id="qualityBadgeText">Auto</span>
                     </button>
 
-                    <!-- Compact MPV Button (in Compact Mode) -->
                     <button type="button" class="fs-icon-btn fs-compact-only" id="btnCompactMpv" title="Open in MPV" aria-label="Open in MPV">MPV</button>
 
-                    <!-- Native Picture-in-Picture Toggle (Full & Compact) -->
                     <button type="button" class="fs-icon-btn" id="btnPlayerPip" title="Picture-in-Picture — Browse while watching (P)" aria-label="Toggle Picture-in-Picture">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="2" y="4" width="20" height="15" rx="2.5" />
@@ -605,7 +649,6 @@
                       </svg>
                     </button>
 
-                    <!-- Mini Player Toggle (Full Mode) -->
                     <button type="button" class="fs-icon-btn fs-full-only" id="btnPlayerMini" title="Compact Window Mode" aria-label="Switch to Compact Window Mode">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="2" y="4" width="20" height="16" rx="2.5" />
@@ -613,7 +656,6 @@
                       </svg>
                     </button>
 
-                    <!-- Fullscreen Toggle -->
                     <button type="button" class="fs-icon-btn" id="btnPlayerFullscreen" title="Fullscreen (F)" aria-label="Toggle Fullscreen">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="15 3 21 3 21 9" />
@@ -629,12 +671,20 @@
           </section>
         </div>
 
-        <!-- SETTINGS VIEW (Clean 2x2 .ui-grid-2 Dashboard Using Full Horizontal Space) -->
-        <div class="ui-stack" data-pane="settings" hidden>
-          <div class="ui-grid-2">
-            <section class="ui-settings-group">
-              <div class="ui-section-title">Jellyfin Server</div>
-              <form class="ui-settings-row fs-settings-form-row" autocomplete="off" onsubmit="return false">
+        <!-- =================================================================
+             VIEW 7: SETTINGS (Constrained 680px .hi-settings-col + Quiet .hi-well)
+             ================================================================= -->
+        <div class="fs-view-pane" data-pane="settings" hidden>
+          <div class="hi-settings-col">
+            <div>
+              <h1 class="ui-view-title">Settings</h1>
+              <div class="ui-subtag" style="margin-top: 4px;">Connect Jellyfin &amp; Seerr, customize movie-night screening toggles, and tune subtitles &amp; themes.</div>
+            </div>
+
+            <!-- Group 1: Jellyfin Server -->
+            <div class="fs-well-section">
+              <div class="hi-eyebrow">Jellyfin Server</div>
+              <form class="hi-well fs-well-form" autocomplete="off" onsubmit="return false">
                 <div class="fs-form-grid">
                   <div class="fs-field">
                     <label class="ui-field-label" for="inpJellyfinUrl">Server URL</label>
@@ -653,19 +703,20 @@
                     <input type="password" class="ui-input" id="inpJellyfinToken" autocomplete="off" placeholder="Optional API key or token" />
                   </div>
                 </div>
-                <div class="fs-toolbar" style="margin-top: 10px; justify-content: space-between;">
-                  <span class="ui-row-desc" id="jellyfinStatusDesc">Not signed in</span>
+                <div class="fs-well-actions-bar">
+                  <span class="ui-subtag" id="jellyfinStatusDesc">Not signed in</span>
                   <div class="ui-settings-row-actions">
                     <button type="button" class="ui-btn ui-btn--row" id="btnTestJellyfin">Test</button>
                     <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInJellyfin">Sign In</button>
                   </div>
                 </div>
               </form>
-            </section>
+            </div>
 
-            <section class="ui-settings-group">
-              <div class="ui-section-title">Seerr / Jellyseerr Server</div>
-              <form class="ui-settings-row fs-settings-form-row" autocomplete="off" onsubmit="return false">
+            <!-- Group 2: Seerr / Jellyseerr Server -->
+            <div class="fs-well-section">
+              <div class="hi-eyebrow">Seerr / Jellyseerr Server</div>
+              <form class="hi-well fs-well-form" autocomplete="off" onsubmit="return false">
                 <div class="fs-form-grid">
                   <div class="fs-field">
                     <label class="ui-field-label" for="inpSeerrUrl">Seerr URL</label>
@@ -684,8 +735,8 @@
                     <input type="password" class="ui-input" id="inpSeerrKey" autocomplete="off" placeholder="Optional if signed in" />
                   </div>
                 </div>
-                <div class="fs-toolbar" style="margin-top: 10px; justify-content: space-between;">
-                  <span class="ui-row-desc" id="seerrStatusDesc">Not signed in</span>
+                <div class="fs-well-actions-bar">
+                  <span class="ui-subtag" id="seerrStatusDesc">Not signed in</span>
                   <div class="ui-settings-row-actions">
                     <button type="button" class="ui-btn ui-btn--row" id="btnTestSeerr">Test</button>
                     <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInSeerr">Sign In</button>
@@ -693,194 +744,248 @@
                   </div>
                 </div>
               </form>
-            </section>
-          </div>
+            </div>
 
-          <div class="ui-grid-2">
-            <section class="ui-settings-group">
-              <div class="ui-section-title">Cinema Experience</div>
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">Watch Trailers</div>
-                  <div class="ui-row-desc">Ask to play era-matched trailers before movies</div>
-                </div>
-                <button type="button" class="ui-switch" id="swWatchTrailers" role="switch" aria-checked="false" aria-label="Watch Trailers"></button>
-              </div>
-
-              <!-- Conditional sub-settings revealed ONLY when Watch Trailers is enabled -->
-              <div class="fs-subsettings-wrap" id="watchTrailersSubGroup" hidden>
-                <div class="ui-settings-row fs-subsettings-row">
+            <!-- Group 3: Cinema Experience -->
+            <div class="fs-well-section">
+              <div class="hi-eyebrow">Cinema Experience</div>
+              <div class="hi-well">
+                <div class="fs-pref-row">
                   <div>
-                    <div class="ui-row-title">Auto-Start Movie</div>
-                    <div class="ui-row-desc">Roll into the feature film after N trailers</div>
+                    <div class="ui-row-title">Watch Trailers</div>
+                    <div class="ui-subtag">Ask to play era-matched 1080p trailers before movies</div>
                   </div>
-                  <select class="ui-select" id="selTrailerAutoCount">
-                    <option value="0">Manual (Press Start)</option>
-                    <option value="1">After 1 Trailer</option>
-                    <option value="2">After 2 Trailers</option>
-                    <option value="3">After 3 Trailers</option>
-                    <option value="4">After 4 Trailers</option>
-                    <option value="5">After 5 Trailers</option>
+                  <button type="button" class="ui-switch" id="swWatchTrailers" role="switch" aria-checked="false" aria-label="Watch Trailers"></button>
+                </div>
+
+                <div class="fs-subwell-group" id="watchTrailersSubGroup" hidden>
+                  <div class="fs-pref-row fs-pref-row--sub">
+                    <div>
+                      <div class="ui-row-title">Auto-Start Movie</div>
+                      <div class="ui-subtag">Roll into the feature film after N trailers</div>
+                    </div>
+                    <select class="ui-select" id="selTrailerAutoCount">
+                      <option value="0">Manual (Press Start)</option>
+                      <option value="1">After 1 Trailer</option>
+                      <option value="2">After 2 Trailers</option>
+                      <option value="3">After 3 Trailers</option>
+                      <option value="4">After 4 Trailers</option>
+                      <option value="5">After 5 Trailers</option>
+                    </select>
+                  </div>
+                  <div class="fs-pref-row fs-pref-row--sub">
+                    <div>
+                      <div class="ui-row-title">Feature Presentation Bumper</div>
+                      <div class="ui-subtag">Cinema fade-to-black movie card before playback</div>
+                    </div>
+                    <button type="button" class="ui-switch on" id="swFeatureBumper" role="switch" aria-checked="true" aria-label="Feature Presentation Bumper"></button>
+                  </div>
+                  <div class="fs-pref-row fs-pref-row--sub">
+                    <div>
+                      <div class="ui-row-title">Pre-Show Trivia Slides</div>
+                      <div class="ui-subtag">Retro movie facts &amp; box-office cards between trailers</div>
+                    </div>
+                    <button type="button" class="ui-switch on" id="swPreshowTrivia" role="switch" aria-checked="true" aria-label="Pre-Show Trivia Slides"></button>
+                  </div>
+                </div>
+
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">Ice Cream Break</div>
+                    <div class="ui-subtag">Pause on the first scene cut after your target percentage</div>
+                  </div>
+                  <button type="button" class="ui-switch" id="swIceCreamBreak" role="switch" aria-checked="false" aria-label="Ice Cream Break"></button>
+                </div>
+
+                <div class="fs-pref-row fs-pref-row--sub fs-pref-row--stack" id="iceCreamSubRow" hidden>
+                  <div class="ui-field-row" style="width: 100%; margin-bottom: 6px;">
+                    <span class="ui-field-label">Break Target (first scene notch after %)</span>
+                    <span class="ui-readout" id="iceCreamPctReadout">50<span class="ui-unit">%</span></span>
+                  </div>
+                  <input type="range" class="ui-slider fs-full-width-slider" id="iceCreamPctSlider" min="0" max="100" step="1" value="50" data-reset-value="50" />
+                </div>
+
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">Theater Ambilight</div>
+                    <div class="ui-subtag">Live multi-directional ambient color wash around the movie frame</div>
+                  </div>
+                  <button type="button" class="ui-switch on" id="swCinemaAmbilight" role="switch" aria-checked="true" aria-label="Theater Ambilight"></button>
+                </div>
+
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">Skip Intro &amp; Up Next</div>
+                    <div class="ui-subtag">Floating Skip Intro button &amp; Next Episode countdown for series</div>
+                  </div>
+                  <button type="button" class="ui-switch on" id="swSkipIntroUpNext" role="switch" aria-checked="true" aria-label="Skip Intro and Up Next"></button>
+                </div>
+
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">Cinema Ticket Stubs</div>
+                    <div class="ui-subtag">Mint a perforated ticket stub whenever you finish a movie</div>
+                  </div>
+                  <button type="button" class="ui-switch on" id="swCollectStubs" role="switch" aria-checked="true" aria-label="Cinema Ticket Stubs"></button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Group 4: Playback & Subtitles (with separated .ui-stepper & .ui-color-btn!) -->
+            <div class="fs-well-section">
+              <div class="hi-eyebrow">Playback &amp; Subtitles</div>
+              <div class="hi-well">
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">Default Audio Language</div>
+                    <div class="ui-subtag">Preferred audio track selected when starting a movie or show</div>
+                  </div>
+                  <select class="ui-select" id="selDefaultAudioLang" style="min-width: 170px;">
+                    <option value="eng">English</option>
+                    <option value="jpn">Japanese</option>
+                    <option value="spa">Spanish</option>
+                    <option value="fra">French</option>
+                    <option value="deu">German</option>
+                    <option value="ita">Italian</option>
+                    <option value="por">Portuguese</option>
+                    <option value="kor">Korean</option>
+                    <option value="zho">Chinese</option>
+                    <option value="hin">Hindi</option>
+                    <option value="rus">Russian</option>
+                    <option value="ara">Arabic</option>
+                    <option value="pol">Polish</option>
+                    <option value="nld">Dutch</option>
+                    <option value="swe">Swedish</option>
+                    <option value="nor">Norwegian</option>
+                    <option value="dan">Danish</option>
+                    <option value="fin">Finnish</option>
+                    <option value="tur">Turkish</option>
+                    <option value="tha">Thai</option>
+                    <option value="vie">Vietnamese</option>
+                    <option value="original">Original (File Default)</option>
                   </select>
                 </div>
-                <div class="ui-settings-row fs-subsettings-row">
+
+                <div class="fs-pref-row">
                   <div>
-                    <div class="ui-row-title">Feature Presentation Bumper</div>
-                    <div class="ui-row-desc">Cinema fade-to-black movie card before playback</div>
+                    <div class="ui-row-title">Subtitle Scale (%)</div>
+                    <div class="ui-subtag">Adjust caption font size (60% – 180%)</div>
                   </div>
-                  <button type="button" class="ui-switch on" id="swFeatureBumper" role="switch" aria-checked="true" aria-label="Feature Presentation Bumper"></button>
+                  <div class="ui-stepper" id="stepperSubSize">
+                    <button type="button" class="ui-stepper-btn" data-step="-10" aria-label="Decrease subtitle scale">−</button>
+                    <input type="number" class="ui-stepper-input" id="inpSubSize" min="60" max="180" step="10" value="100" aria-label="Subtitle scale percent" />
+                    <button type="button" class="ui-stepper-btn" data-step="10" aria-label="Increase subtitle scale">+</button>
+                  </div>
                 </div>
-                <div class="ui-settings-row fs-subsettings-row">
+
+                <div class="fs-pref-row">
                   <div>
-                    <div class="ui-row-title">Pre-Show Trivia Slides</div>
-                    <div class="ui-row-desc">Retro movie facts &amp; box-office cards between trailers</div>
+                    <div class="ui-row-title">Subtitle Timing Offset (s)</div>
+                    <div class="ui-subtag">Shift WebVTT subtitle cues earlier or later</div>
                   </div>
-                  <button type="button" class="ui-switch on" id="swPreshowTrivia" role="switch" aria-checked="true" aria-label="Pre-Show Trivia Slides"></button>
+                  <div class="ui-stepper" id="stepperSubOffset">
+                    <button type="button" class="ui-stepper-btn" data-step="-0.25" aria-label="Shift subtitles earlier">−</button>
+                    <input type="number" class="ui-stepper-input" id="inpSubOffset" min="-15" max="15" step="0.25" value="0" aria-label="Subtitle offset seconds" />
+                    <button type="button" class="ui-stepper-btn" data-step="0.25" aria-label="Shift subtitles later">+</button>
+                  </div>
                 </div>
-              </div>
 
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">Ice Cream Break</div>
-                  <div class="ui-row-desc">Pause on the first scene cut after your target %</div>
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">Subtitle Color</div>
+                    <div class="ui-subtag">Custom caption color or cinema presets</div>
+                  </div>
+                  <div class="fs-swatch-row">
+                    <label class="ui-color-btn" title="Custom Subtitle Color">
+                      <input type="color" class="ui-color-input" id="inpSubtitleColor" value="#ffffff" aria-label="Custom Subtitle Color" />
+                      <span class="ui-color-swatch" id="subColorMainSwatch" style="--swatch: #ffffff;"></span>
+                      <span class="ui-color-hex" id="subColorMainHex">#FFFFFF</span>
+                    </label>
+                    <button type="button" class="ui-color-btn ui-color-btn--swatch" data-sub-preset="#ffffff" title="Cinema White" aria-label="Cinema White">
+                      <span class="ui-color-swatch" style="--swatch: #ffffff;"></span>
+                    </button>
+                    <button type="button" class="ui-color-btn ui-color-btn--swatch" data-sub-preset="#fde047" title="Broadcast Yellow" aria-label="Broadcast Yellow">
+                      <span class="ui-color-swatch" style="--swatch: #fde047;"></span>
+                    </button>
+                    <button type="button" class="ui-color-btn ui-color-btn--swatch" data-sub-preset="#67e8f9" title="Soft Cyan" aria-label="Soft Cyan">
+                      <span class="ui-color-swatch" style="--swatch: #67e8f9;"></span>
+                    </button>
+                  </div>
                 </div>
-                <button type="button" class="ui-switch" id="swIceCreamBreak" role="switch" aria-checked="false" aria-label="Ice Cream Break"></button>
-              </div>
 
-              <!-- Conditional % target slider revealed ONLY when Ice Cream Break is enabled -->
-              <div class="ui-settings-row fs-subsettings-row fs-subsettings-slider" id="iceCreamSubRow" hidden>
-                <div class="ui-field-row" style="margin-bottom: 8px;">
-                  <span class="ui-field-label">Break Target (first scene notch after %)</span>
-                  <span class="ui-readout" id="iceCreamPctReadout">50<span class="ui-unit">%</span></span>
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">MPV Executable Path</div>
+                    <div class="ui-subtag">Used for one-click external MPV Direct Play</div>
+                  </div>
+                  <input type="text" class="ui-input" id="inpMpvPath" value="mpv" placeholder="mpv" style="width: 170px;" />
                 </div>
-                <input type="range" class="ui-slider fs-full-width-slider" id="iceCreamPctSlider" min="0" max="100" step="1" value="50" data-reset-value="50" />
-              </div>
 
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">Theater Ambilight</div>
-                  <div class="ui-row-desc">Subtle real-time ambient color wash around the player frame</div>
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">Sync Watch Progress</div>
+                    <div class="ui-subtag">Report playback position back to Jellyfin</div>
+                  </div>
+                  <button type="button" class="ui-switch on" id="swSyncProgress" role="switch" aria-checked="true" aria-label="Sync Watch Progress"></button>
                 </div>
-                <button type="button" class="ui-switch on" id="swCinemaAmbilight" role="switch" aria-checked="true" aria-label="Theater Ambilight"></button>
               </div>
+            </div>
 
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">Skip Intro &amp; Up Next</div>
-                  <div class="ui-row-desc">Floating Skip Intro button &amp; Next Episode countdown for series</div>
+            <!-- Group 5: Appearance & Updates -->
+            <div class="fs-well-section">
+              <div class="hi-eyebrow">Appearance &amp; Updates</div>
+              <div class="hi-well">
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">Application Theme</div>
+                    <div class="ui-subtag">Switch live across all 11 Human &amp; Studio themes</div>
+                  </div>
+                  <select class="ui-select" id="themeSelect" style="min-width: 190px;"></select>
                 </div>
-                <button type="button" class="ui-switch on" id="swSkipIntroUpNext" role="switch" aria-checked="true" aria-label="Skip Intro and Up Next"></button>
-              </div>
-
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">Cinema Ticket Stubs</div>
-                  <div class="ui-row-desc">Save a virtual ticket stub whenever you finish a movie</div>
+                <div class="fs-pref-row">
+                  <div>
+                    <div class="ui-row-title">Software Updates</div>
+                    <div class="ui-subtag" id="updateStatusDesc">FinSeerr v0.3.0 · GitHub Releases</div>
+                  </div>
+                  <button type="button" class="ui-btn ui-btn--row" id="btnCheckUpdate">Check</button>
                 </div>
-                <button type="button" class="ui-switch on" id="swCollectStubs" role="switch" aria-checked="true" aria-label="Cinema Ticket Stubs"></button>
               </div>
-            </section>
-
-            <section class="ui-settings-group">
-              <div class="ui-section-title">Playback &amp; Appearance</div>
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">Default Audio Language</div>
-                  <div class="ui-row-desc">Preferred audio track selected when starting a movie or show</div>
-                </div>
-                <select class="ui-select" id="selDefaultAudioLang">
-                  <option value="eng">English</option>
-                  <option value="jpn">Japanese</option>
-                  <option value="spa">Spanish</option>
-                  <option value="fra">French</option>
-                  <option value="deu">German</option>
-                  <option value="ita">Italian</option>
-                  <option value="por">Portuguese</option>
-                  <option value="kor">Korean</option>
-                  <option value="zho">Chinese</option>
-                  <option value="hin">Hindi</option>
-                  <option value="rus">Russian</option>
-                  <option value="ara">Arabic</option>
-                  <option value="pol">Polish</option>
-                  <option value="nld">Dutch</option>
-                  <option value="swe">Swedish</option>
-                  <option value="nor">Norwegian</option>
-                  <option value="dan">Danish</option>
-                  <option value="fin">Finnish</option>
-                  <option value="tur">Turkish</option>
-                  <option value="tha">Thai</option>
-                  <option value="vie">Vietnamese</option>
-                  <option value="original">Original (File Default)</option>
-                </select>
-              </div>
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">Theme</div>
-                  <div class="ui-row-desc">Console palette and surface finish</div>
-                </div>
-                <select class="ui-select" id="themeSelect"></select>
-              </div>
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">MPV Executable Path</div>
-                  <div class="ui-row-desc">Command or path for Open in MPV</div>
-                </div>
-                <input type="text" class="ui-input" id="inpMpvPath" style="width: 170px;" placeholder="mpv" />
-              </div>
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">Sync Watch Progress</div>
-                  <div class="ui-row-desc">Report playback position back to Jellyfin</div>
-                </div>
-                <button type="button" class="ui-switch on" id="swSyncProgress" role="switch" aria-checked="true" aria-label="Sync Watch Progress"></button>
-              </div>
-              <div class="ui-settings-row">
-                <div>
-                  <div class="ui-row-title">Software Updates</div>
-                  <div class="ui-row-desc" id="updateStatusDesc">FinSeerr v0.3.0 · GitHub Releases</div>
-                </div>
-                <button type="button" class="ui-btn ui-btn--row" id="btnCheckUpdate">Check</button>
-              </div>
-            </section>
+            </div>
           </div>
         </div>
       </main>
 
-      <!-- Persistent Right-Hand Dock (flat .ui-dock-section + .ui-divider only; zero .ui-subcard) -->
-      <aside class="ui-dock" id="inspectorDock" aria-label="Quick Inspector and Queue">
-        <div class="ui-dock-section" id="dockInspectorSection">
-          <div class="ui-card-head">
-            <h3 class="ui-card-title">Inspector</h3>
-            <span class="ui-subtag" id="inspectorStatusTag">SELECT ITEM</span>
+      <!-- Right Soft Inspector Column (Earned Glow Active Focus Card + Quiet Queue Cards) -->
+      <aside class="hi-inspector hi-scroll" id="inspectorDock" aria-label="Quick Inspector and Queue">
+        <section class="ui-card glow-cyan fs-inspector-card" id="dockInspectorSection">
+          <div class="fs-inspector-head">
+            <span class="hi-eyebrow">Active Focus</span>
+            <span class="fs-badge" id="inspectorStatusTag">Select item</span>
           </div>
           <div id="inspectorBody">
             <div class="fs-empty-hint" style="padding: 10px 0;">Select any movie, series, or request to inspect, watch, or request it here.</div>
           </div>
-        </div>
+        </section>
 
-        <hr class="ui-divider" />
-
-        <div class="ui-dock-section">
-          <div class="ui-card-head">
-            <h3 class="ui-card-title">Continue Watching</h3>
-            <span class="ui-subtag" id="dockContinueCount">0</span>
+        <section class="ui-card fs-inspector-card">
+          <div class="fs-inspector-head">
+            <span class="hi-eyebrow">Continue Watching</span>
+            <span class="ui-readout fs-side-count" id="dockContinueCount">0</span>
           </div>
           <div id="dockContinueList" class="fs-dock-list">
             <div class="fs-empty-hint" style="padding: 6px 0;">Nothing in progress yet.</div>
           </div>
-        </div>
+        </section>
 
-        <hr class="ui-divider" />
-
-        <div class="ui-dock-section">
-          <div class="ui-card-head">
-            <h3 class="ui-card-title">Recent Requests</h3>
-            <span class="ui-subtag" id="dockRequestsCount">0</span>
+        <section class="ui-card fs-inspector-card">
+          <div class="fs-inspector-head">
+            <span class="hi-eyebrow">Recent Requests</span>
+            <span class="ui-readout fs-side-count" id="dockRequestsCount">0</span>
           </div>
           <div id="dockRequestsList" class="fs-dock-list">
             <div class="fs-empty-hint" style="padding: 6px 0;">No Seerr requests loaded.</div>
           </div>
-        </div>
+        </section>
       </aside>
     </div>
   </div>

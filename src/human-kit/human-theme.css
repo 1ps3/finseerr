@@ -1,0 +1,860 @@
+/* ============================================================================
+   HUMAN INTERFACE KIT v3 (Clean Fork Layer over studio-theme.css)
+   ============================================================================
+   Load AFTER `studio-theme.css`:
+     <link rel="stylesheet" href="../studio-theme.css" />
+     <link rel="stylesheet" href="./human-theme.css" />
+
+   Keeps 100% of battle-tested studio-theme.css & desktop-kit/* mechanics:
+   - .ui-slider (0%/100% end caps, scroll-wheel, dbl-click reset)
+   - .ui-switch (38x20 with emerald rest glow)
+   - .ui-seg-group / .ui-seg-pill (GPU-composited FLIP sliding pills)
+   - .ui-select (desktop-kit/select.js), .ui-color-btn (color-picker.js)
+   - .ui-stepper, .ui-checkbox, .ui-radio, .ui-input, toasts, modals & all 10 themes
+
+   Upgrades the visual & layout language to:
+   1. Soft Floating Inset Canvas (ZERO sharp edge-to-edge divider lines)
+   2. Quiet Borderless Wells (.hi-well) for plain lists & settings
+   3. Earned Glow Cards (.ui-card + .glow-*) with specular bevel rims
+   4. Clean Title/Sentence Case typography (Geist + Inter + JetBrains Mono)
+   5. Quiet elevated active pills & refined tinted semantic button states
+   ============================================================================ */
+
+:root {
+  color-scheme: dark;
+  --font-display: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-ui: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, monospace;
+
+  /* Human Interface v3 Surface & Soft Canvas Tokens */
+  --hi-shell-bg: #101014;
+  --hi-canvas-bg: #0c0c0f;
+  --hi-well-bg: rgba(255, 255, 255, 0.028);
+  --hi-pill-bg: #2e2e36;
+  --hi-pill-border: transparent;
+  --hi-pill-text: #ffffff;
+  --hi-pill-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  --hi-neutral-sheen: rgba(255, 255, 255, 0.038);
+  --hi-radius-canvas: 13px;
+}
+
+:root[data-light-ui="true"] {
+  color-scheme: light;
+  --hi-shell-bg: #e7e9ee;
+  --hi-canvas-bg: #f8f9fb;
+  --hi-well-bg: rgba(25, 35, 55, 0.032);
+  --hi-pill-bg: #ffffff;
+  --hi-pill-border: rgba(25, 35, 55, 0.11);
+  --hi-pill-text: #141821;
+  --hi-pill-shadow: 0 1px 4px rgba(18, 28, 48, 0.1), 0 0 0 0.5px rgba(18, 28, 48, 0.06);
+  --hi-neutral-sheen: rgba(255, 255, 255, 0.7);
+}
+
+/* Dedicated Theme: Alabaster Craft (Warm Cream / Off-White Light Mode — zero cool grey!) */
+:root[data-theme="alabaster"] {
+  color-scheme: light;
+  --hi-shell-bg: #efeee9;
+  --hi-canvas-bg: #faf9f5;
+  --hi-well-bg: rgba(32, 28, 22, 0.032);
+  --hi-pill-bg: #ffffff;
+  --hi-pill-border: rgba(32, 28, 22, 0.1);
+  --hi-pill-text: #1c1917;
+  --hi-pill-shadow: 0 1px 4px rgba(28, 25, 23, 0.09), 0 0 0 0.5px rgba(28, 25, 23, 0.05);
+  --hi-neutral-sheen: rgba(255, 255, 255, 0.65);
+
+  --bg-shell: #efeee9;
+  --bg-pod: #faf9f5;
+  --bg-canvas: #f5f4ef;
+  --bg-card: #ffffff;
+  --bg-panel: #f2f1ec;
+  --bg-inset: #eeede7;
+  --bg-hover: #e7e5de;
+  --border: rgba(28, 25, 23, 0.09);
+  --border-subtle: #e6e4dc;
+  --border-strong: #c2bfb5;
+
+  --text-primary: #1c1917;
+  --text-secondary: #57534e;
+  --text-muted: #857f78;
+
+  --slider-track: rgba(28, 25, 23, 0.14);
+  --slider-track-border: rgba(28, 25, 23, 0.08);
+  --slider-fill: #272523;
+  --slider-accent: #2563eb;
+  --accent-ok: #15803d;
+  --accent-warn: #b45309;
+  --accent-danger: #dc2626;
+}
+
+/* Keep Alabaster Craft strictly warm stone (zero cool slate bleed on pills, seg groups, buttons) */
+:root[data-theme="alabaster"] .ui-seg-group {
+  background: #eae8e1;
+  border-color: rgba(28, 25, 23, 0.09);
+}
+:root[data-theme="alabaster"] .ui-seg-pill {
+  background: #ffffff;
+  border-color: rgba(28, 25, 23, 0.1);
+  box-shadow: 0 1px 4px rgba(28, 25, 23, 0.1);
+}
+:root[data-theme="alabaster"] .ui-seg-btn.active,
+:root[data-theme="alabaster"] .ui-seg-btn[aria-pressed="true"],
+:root[data-theme="alabaster"] .ui-seg-btn[aria-selected="true"] {
+  color: #1c1917;
+}
+:root[data-theme="alabaster"] .ui-btn {
+  background: rgba(28, 25, 23, 0.065);
+  border-color: transparent;
+}
+:root[data-theme="alabaster"] .ui-btn:hover:not(.active):not([aria-pressed="true"]):not([aria-selected="true"]):not(.is-accent):not(.is-danger-solid):not(.is-flash-ok):not(.is-flash-warn):not(.is-flash-danger):not(:disabled) {
+  background: rgba(28, 25, 23, 0.11);
+}
+:root[data-theme="alabaster"] .ui-btn.active,
+:root[data-theme="alabaster"] .ui-btn[aria-pressed="true"],
+:root[data-theme="alabaster"] .ui-btn[aria-selected="true"] {
+  background: #e5e2d9;
+  color: #1c1917;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* ============================================================================
+   1. SOFT FLOATING INSET CANVAS SHELL (Zero sharp edge-to-edge dividers!)
+   ============================================================================ */
+.hi-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--hi-shell-bg);
+  color: var(--text-primary);
+  padding: 0 10px 10px;
+}
+
+.hi-topbar {
+  height: 50px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: transparent;
+  border-bottom: none;
+  flex-shrink: 0;
+}
+
+.hi-body {
+  display: flex;
+  flex: 1;
+  gap: 10px;
+  min-height: 0;
+}
+
+.hi-sidebar {
+  width: 214px;
+  flex-shrink: 0;
+  padding: 10px 4px 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: transparent;
+  border-right: none;
+}
+
+.hi-canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--hi-canvas-bg);
+  border-radius: var(--hi-radius-canvas);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 4px 18px rgba(0, 0, 0, 0.14);
+  padding: 24px 28px 34px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+/* ============================================================================
+   1B. SMART DYNAMIC SCROLL FADES & EXPAND-ON-USE AUTO-HIDE SCROLLBARS
+   - Zero corner clipping: scrollbar track inset cleanly inside rounded radius
+   - Thin/hidden at rest -> wakes smoothly on scroll/hover -> expands on grab
+   - Dynamic top & bottom fade masks (only active when content overflows!)
+   ============================================================================ */
+.hi-canvas,
+.hi-scroll {
+  --hi-fade-top: 0px;
+  --hi-fade-bot: 0px;
+  --hi-sb-color: transparent;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--hi-fade-top),
+    #000 calc(100% - var(--hi-fade-bot)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--hi-fade-top),
+    #000 calc(100% - var(--hi-fade-bot)),
+    transparent 100%
+  );
+}
+
+/* Continuous analog fades are driven directly by human-scroll.js via --hi-fade-top / --hi-fade-bot */
+
+/* Reusable Interactive Card 3D Tilt & Specular Glare (paired with initCardTilt()) */
+.hi-card-interactive {
+  position: relative;
+  cursor: pointer;
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    box-shadow 220ms ease;
+}
+.hi-card-interactive::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.09) 0%, transparent 70%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 4;
+  transition: opacity 200ms ease;
+}
+.hi-card-interactive:hover::before {
+  opacity: 1;
+}
+
+/* Sleek Chromium/WebKit overlay-style scrollbar:
+   12px transparent hit-gutter, 3px visual thumb at rest/wake, expands to 7px on hover/active! */
+.hi-canvas::-webkit-scrollbar,
+.hi-scroll::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+.hi-canvas::-webkit-scrollbar-track,
+.hi-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  margin-block: 10px;
+}
+.hi-canvas::-webkit-scrollbar-thumb,
+.hi-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background-color: transparent;
+  border: 4.5px solid transparent;
+  background-clip: content-box;
+  transition: background-color 220ms ease, border-width 140ms ease;
+}
+
+/* Wake thin 3px indicator on hover or active scroll */
+.hi-canvas:hover::-webkit-scrollbar-thumb,
+.hi-scroll:hover::-webkit-scrollbar-thumb,
+.hi-canvas.is-scrolling::-webkit-scrollbar-thumb,
+.hi-scroll.is-scrolling::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.22);
+  border: 4px solid transparent;
+}
+:root[data-light-ui="true"] .hi-canvas:hover::-webkit-scrollbar-thumb,
+:root[data-light-ui="true"] .hi-scroll:hover::-webkit-scrollbar-thumb,
+:root[data-light-ui="true"] .hi-canvas.is-scrolling::-webkit-scrollbar-thumb,
+:root[data-light-ui="true"] .hi-scroll.is-scrolling::-webkit-scrollbar-thumb {
+  background-color: rgba(24, 24, 27, 0.2);
+}
+
+/* Expand smoothly to 7px pill when hovering or dragging the thumb itself */
+.hi-canvas::-webkit-scrollbar-thumb:hover,
+.hi-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.42);
+  border: 2.5px solid transparent;
+}
+.hi-canvas::-webkit-scrollbar-thumb:active,
+.hi-scroll::-webkit-scrollbar-thumb:active {
+  background-color: rgba(255, 255, 255, 0.56);
+  border: 2px solid transparent;
+}
+:root[data-light-ui="true"] .hi-canvas::-webkit-scrollbar-thumb:hover,
+:root[data-light-ui="true"] .hi-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(24, 24, 27, 0.4);
+}
+:root[data-light-ui="true"] .hi-canvas::-webkit-scrollbar-thumb:active,
+:root[data-light-ui="true"] .hi-scroll::-webkit-scrollbar-thumb:active {
+  background-color: rgba(24, 24, 27, 0.55);
+}
+:root[data-light-ui="true"] .hi-canvas {
+  box-shadow: 0 1px 3px rgba(24, 24, 27, 0.05), 0 4px 14px rgba(24, 24, 27, 0.03);
+}
+
+.hi-inspector {
+  width: 288px;
+  flex-shrink: 0;
+  padding: 2px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: transparent;
+  border-left: none;
+}
+
+/* Quiet Borderless Well (for plain settings & lists that don't earn a glow card) */
+.hi-well {
+  background: var(--hi-well-bg);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border);
+  padding: 6px 18px;
+}
+
+.hi-settings-col {
+  max-width: 680px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* ============================================================================
+   2. CLEAN TITLE-CASE TYPOGRAPHY (Kill all-caps overload!)
+   ============================================================================ */
+.ui-view-title {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  text-transform: none;
+}
+
+.ui-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  text-transform: none;
+}
+
+.ui-row-title {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  text-transform: none;
+}
+
+.ui-subtag {
+  font-size: 11.5px;
+  font-family: var(--font-ui);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-secondary);
+}
+
+/* Eyebrows remain the ONE place uppercase lives */
+.hi-eyebrow,
+.ui-section-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* ============================================================================
+   3. 3-TIER STEALTH OBSIDIAN CARD & EARNED GLOW REFINEMENTS
+   ============================================================================ */
+/* Quiet cards keep specular bevel rim + soft neutral overhead sheen (never bland!) */
+.ui-card:not([class*="glow-"]) {
+  background-image:
+    radial-gradient(80% 95px at 50% 0px, var(--hi-neutral-sheen) 0%, transparent 100%),
+    var(--card-tex);
+}
+
+/* Cap earned radial glows gently in Light UI so they never look muddy on white */
+:root[data-light-ui="true"] .ui-card[class*="glow-"] {
+  --card-glow-strength: 7%;
+  --card-glow-mid: 2%;
+  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.045), 0 4px 12px rgba(24, 24, 27, 0.025);
+}
+
+:root[data-light-ui="true"] .ui-card {
+  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.045), 0 4px 12px rgba(24, 24, 27, 0.025);
+}
+
+/* ============================================================================
+   4. APPLE MACOS FLAT BUTTONS & CLEAN SLIDING PILLS (Zero 3D Gloss / Borders)
+   - Crisp flat matte surfaces, zero white top-lip bevels
+   - Tactile 1px physical push on :active
+   ============================================================================ */
+.ui-btn {
+  height: 31px;
+  padding: 0 13px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-transform: none;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.09);
+  color: #f5f5f7;
+  box-shadow: none;
+}
+
+.ui-btn:hover:not(.active):not([aria-pressed="true"]):not([aria-selected="true"]):not(.is-accent):not(.is-danger-solid):not(.is-flash-ok):not(.is-flash-warn):not(.is-flash-danger):not(:disabled) {
+  background: rgba(255, 255, 255, 0.145);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+:root[data-light-ui="true"] .ui-btn {
+  border-color: transparent;
+  background: rgba(24, 24, 27, 0.07);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+:root[data-light-ui="true"] .ui-btn:hover:not(.active):not([aria-pressed="true"]):not([aria-selected="true"]):not(.is-accent):not(.is-danger-solid):not(.is-flash-ok):not(.is-flash-warn):not(.is-flash-danger):not(:disabled) {
+  background: rgba(24, 24, 27, 0.12);
+  border-color: transparent;
+  color: #111318;
+}
+
+.ui-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.92);
+  box-shadow: none;
+}
+:root[data-light-ui="true"] .ui-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.95);
+  box-shadow: none;
+}
+
+.ui-btn--sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+.ui-btn--row {
+  min-width: 82px;
+  height: 31px;
+}
+
+/* Flat Elevated Selected State */
+.ui-btn.active,
+.ui-btn[aria-pressed="true"],
+.ui-btn[aria-selected="true"] {
+  background: #36363e;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-light-ui="true"] .ui-btn.active,
+:root[data-light-ui="true"] .ui-btn[aria-pressed="true"],
+:root[data-light-ui="true"] .ui-btn[aria-selected="true"] {
+  background: #dfe3ec;
+  color: #111318;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.ui-btn.active:hover:not(.is-ok):not(.is-warn):not(.is-danger):not(.is-danger-solid):not(:disabled),
+.ui-btn[aria-pressed="true"]:hover:not(.is-ok):not(.is-warn):not(.is-danger):not(.is-danger-solid):not(:disabled),
+.ui-btn[aria-selected="true"]:hover:not(.is-ok):not(.is-warn):not(.is-danger):not(.is-danger-solid):not(:disabled) {
+  background: #42424b;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Primary CTA: Crisp Flat White in Dark / Flat Obsidian in Light */
+.ui-btn.is-accent {
+  background: #ffffff;
+  color: #111113;
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: none;
+}
+.ui-btn.is-accent:hover:not(:disabled) {
+  background: #ececef;
+  color: #09090b;
+  border-color: transparent;
+  filter: none;
+  box-shadow: none;
+}
+:root[data-light-ui="true"] .ui-btn.is-accent {
+  background: #18181b;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-light-ui="true"] .ui-btn.is-accent:hover:not(:disabled) {
+  background: #2c2c32;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Destructive Solid: Clean Flat Apple Red */
+.ui-btn.is-danger-solid {
+  background: #ff453a;
+  color: #ffffff;
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: none;
+}
+.ui-btn.is-danger-solid:hover:not(:disabled) {
+  background: #ff5b52;
+  border-color: transparent;
+  filter: none;
+  box-shadow: none;
+}
+
+/* Flat Apple Semantic Active Pills (zero 3D lip, zero harsh outline) */
+.ui-btn.is-ok.active,
+.ui-btn.is-ok[aria-pressed="true"],
+.ui-btn.is-ok[aria-selected="true"] {
+  background: #30d158;
+  color: #07190c;
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: none;
+}
+.ui-btn.is-ok.active:hover:not(:disabled) {
+  background: #3ce066;
+  color: #07190c;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.ui-btn.is-warn.active,
+.ui-btn.is-warn[aria-pressed="true"],
+.ui-btn.is-warn[aria-selected="true"] {
+  background: #f5b83d;
+  color: #1a1204;
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: none;
+}
+.ui-btn.is-warn.active:hover:not(:disabled) {
+  background: #f8c457;
+  color: #1a1204;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.ui-btn.is-danger.active,
+.ui-btn.is-danger[aria-pressed="true"],
+.ui-btn.is-danger[aria-selected="true"] {
+  background: rgba(255, 69, 58, 0.22);
+  color: #ff6961;
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: none;
+}
+.ui-btn.is-danger.active:hover:not(:disabled) {
+  background: rgba(255, 69, 58, 0.3);
+  color: #ff8079;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-light-ui="true"] .ui-btn.is-ok.active {
+  background: #28cd41;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-light-ui="true"] .ui-btn.is-warn.active {
+  background: #f59e0b;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-light-ui="true"] .ui-btn.is-danger.active {
+  background: rgba(255, 59, 48, 0.14);
+  color: #d92d20;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Sliding Segmented Control & Nav Pill — Quiet Elevated Surface + Title Case */
+.ui-seg-group {
+  padding: 3px;
+  border-radius: 10px;
+}
+.ui-seg-btn {
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  text-transform: none;
+  padding: 5px 12px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+}
+.ui-seg-btn.active,
+.ui-seg-btn[aria-pressed="true"],
+.ui-seg-btn[aria-selected="true"] {
+  color: var(--hi-pill-text);
+}
+.ui-seg-pill {
+  background: var(--hi-pill-bg);
+  border: 1px solid var(--hi-pill-border);
+  box-shadow: var(--hi-pill-shadow);
+  border-radius: 7px;
+}
+
+/* Keep disabled controls clearly legible in both dark & light themes */
+.ui-btn:disabled,
+.ui-switch:disabled,
+.ui-checkbox:disabled {
+  opacity: 0.5;
+}
+
+/* Crisp opaque dropdown menu & clean Light UI parity across all 10 themes */
+.ui-select-menu {
+  background: var(--bg-card) !important;
+  backdrop-filter: none;
+}
+
+:root[data-light-ui="true"] .ui-tile:not(.active) {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+:root[data-light-ui="true"] .ui-tile:not(.active) .ui-tile-title {
+  color: var(--text-primary);
+}
+:root[data-light-ui="true"] .ui-readout {
+  color: var(--text-primary);
+}
+:root[data-light-ui="true"] .ui-select-trigger,
+:root[data-light-ui="true"] .ui-select {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+/* ============================================================================
+   5. STEP 2 POLISH — SLIDER DRAG HALO & SEPARATED TACTILE NUMERIC STEPPER
+   ============================================================================ */
+.ui-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+.ui-slider:active::-webkit-slider-thumb {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--slider-accent, #38bdf8) 26%, transparent), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+/* Separated Numeric Stepper: [ − ]  [ 48 ]  [ + ] */
+.ui-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+.ui-stepper-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.09);
+  color: #f5f5f7;
+  box-shadow: none;
+  transition: background 120ms ease, transform 80ms ease, filter 100ms ease;
+}
+.ui-stepper-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.145);
+}
+.ui-stepper-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.92);
+}
+
+:root[data-light-ui="true"] .ui-stepper-btn {
+  border-color: transparent;
+  background: rgba(24, 24, 27, 0.07);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+:root[data-light-ui="true"] .ui-stepper-btn:hover:not(:disabled) {
+  background: rgba(24, 24, 27, 0.12);
+}
+:root[data-light-ui="true"] .ui-stepper-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.95);
+}
+
+.ui-stepper-input {
+  width: 54px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+:root[data-light-ui="true"] .ui-stepper-input {
+  background: var(--bg-card);
+  box-shadow: inset 0 1px 2px rgba(18, 28, 48, 0.06);
+}
+.ui-stepper-input:focus {
+  outline: none;
+  border-color: var(--slider-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--slider-accent) 22%, transparent);
+}
+
+/* ============================================================================
+   6. STEP 3 POLISH — TOGGLE TILES (Unified Machined DNA + 1px Push)
+   ============================================================================ */
+.ui-tile {
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.01) 100%),
+    var(--bg-panel);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 150ms ease, transform 80ms ease;
+}
+.ui-tile:hover:not(.active):not(:disabled) {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.02) 100%),
+    var(--bg-hover);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.ui-tile:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.42);
+}
+:root[data-light-ui="true"] .ui-tile:not(.active) {
+  background: linear-gradient(180deg, #ffffff 0%, #f4f5f7 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 1px 2px rgba(18, 28, 48, 0.06);
+}
+:root[data-light-ui="true"] .ui-tile:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px rgba(18, 28, 48, 0.14);
+}
+.ui-tile-title {
+  text-transform: none;
+  letter-spacing: -0.01em;
+  font-size: 12.5px;
+}
+
+/* ============================================================================
+   7. STEP 6 POLISH — CENTERED COLOR SWATCHES & CLEAN DROPDOWN MENUS
+   ============================================================================ */
+.ui-color-btn--swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  gap: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ui-color-btn--swatch .ui-color-swatch {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+/* Clean, opaque dropdown menu with ZERO blue left-notch on hover */
+.ui-menu,
+.custom-select-menu {
+  background: var(--bg-card) !important;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+:root[data-light-ui="true"] .ui-menu,
+:root[data-light-ui="true"] .custom-select-menu {
+  box-shadow: 0 10px 28px rgba(18, 28, 48, 0.14), 0 0 0 0.5px rgba(18, 28, 48, 0.08);
+}
+
+.ui-menu-opt,
+.custom-select-opt {
+  border-radius: 7px;
+  border-left: none !important;
+  box-shadow: none !important;
+  font-weight: 500;
+  transition: background 110ms ease, color 110ms ease;
+}
+.ui-menu-opt:hover,
+.custom-select-opt:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text-primary) !important;
+  border-left: none !important;
+  box-shadow: none !important;
+}
+.ui-menu-opt::before,
+.custom-select-opt::before {
+  display: none !important;
+}
+.ui-menu-opt.selected,
+.custom-select-opt.selected {
+  background: var(--hi-pill-bg) !important;
+  color: var(--hi-pill-text) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+}
+:root[data-light-ui="true"] .ui-menu-opt.selected,
+:root[data-light-ui="true"] .custom-select-opt.selected {
+  background: var(--bg-hover) !important;
+  color: var(--text-primary) !important;
+  box-shadow: none !important;
+}
+
+/* Global safeguard: prevent gradient bleed/tiling under translucent borders on any button or tile */
+.ui-btn,
+.ui-btn.active,
+.ui-btn.is-accent,
+.ui-btn.is-danger-solid,
+.ui-btn.is-ok.active,
+.ui-btn.is-warn.active,
+.ui-btn.is-danger.active,
+.ui-stepper-btn,
+.ui-tile {
+  background-repeat: no-repeat !important;
+  background-clip: padding-box !important;
+}
+
+/* Sidebar Navigation Items */
+.hi-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.hi-nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.hi-nav-item.active {
+  background: var(--hi-pill-bg);
+  color: var(--hi-pill-text);
+  border-color: var(--hi-pill-border);
+  box-shadow: var(--hi-pill-shadow);
+}

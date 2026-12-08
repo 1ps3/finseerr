@@ -1383,7 +1383,7 @@ button.ui-pill:hover:not(:disabled) {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   height: 26px;
-  line-height: 1.2;
+  line-height: 24px;
   padding: 0 24px 0 9px;
   font-size: 10.5px;
   font-weight: 600;
@@ -1551,6 +1551,55 @@ button.ui-pill:hover:not(:disabled) {
     0 2px 7px rgba(0, 0, 0, 0.6);
 }
 
+/* Firefox parity for .ui-slider (matches Chromium/WebView2 track fill + machined thumb) */
+.ui-slider::-moz-range-track {
+  height: var(--slider-track-h);
+  border-radius: 999px;
+  border: none;
+  background:
+    linear-gradient(
+      90deg,
+      var(--slider-bar) 0 calc(var(--slider-has-fill, 0) * var(--slider-thumb) / 2 + var(--slider-frac, 0) * (100% - var(--slider-thumb))),
+      transparent calc(var(--slider-has-fill, 0) * var(--slider-thumb) / 2 + var(--slider-frac, 0) * (100% - var(--slider-thumb)))
+    ),
+    var(--slider-track);
+  box-shadow: inset 0 0 0 1px var(--slider-track-border);
+  transition: box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.ui-slider:hover:not(:disabled)::-moz-range-track {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.ui-slider::-moz-range-thumb {
+  width: var(--slider-thumb);
+  height: var(--slider-thumb);
+  border-radius: 50%;
+  background: linear-gradient(180deg, #ffffff 0%, #e4e4ec 100%);
+  border: none;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    0 1px 4px rgba(0, 0, 0, 0.52);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease;
+}
+
+.ui-slider:hover:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.1);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    0 0 0 4px rgba(255, 255, 255, 0.14),
+    0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.ui-slider:active:not(:disabled)::-moz-range-thumb,
+.ui-slider.is-dragging::-moz-range-thumb {
+  transform: scale(1.16);
+  box-shadow:
+    0 0 0 1.5px var(--slider-accent),
+    0 0 0 5px color-mix(in srgb, var(--slider-accent) 26%, transparent),
+    0 2px 7px rgba(0, 0, 0, 0.6);
+}
+
 .ui-switch {
   position: relative;
   width: 38px;
@@ -1681,6 +1730,10 @@ button.ui-pill:hover:not(:disabled) {
 .ui-check-label:has(.ui-checkbox:disabled) {
   opacity: 0.45;
   pointer-events: none;
+}
+
+.ui-check-label:has(.ui-checkbox:disabled) .ui-checkbox:disabled {
+  opacity: 1;
 }
 
 .ui-checkbox {
@@ -2628,6 +2681,13 @@ html.tray-menu-page body {
     0 0 8px color-mix(in srgb, var(--slider-accent) 18%, transparent);
 }
 
+:root:not([data-theme="liquidglass"]) .ui-slider:active:not(:disabled)::-moz-range-track,
+:root:not([data-theme="liquidglass"]) .ui-slider.is-dragging::-moz-range-track {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--slider-accent) 42%, transparent),
+    0 0 8px color-mix(in srgb, var(--slider-accent) 18%, transparent);
+}
+
 :root:not([data-theme="liquidglass"]) .ui-slider:active:not(:disabled)::-webkit-slider-thumb,
 :root:not([data-theme="liquidglass"]) .ui-slider.is-dragging::-webkit-slider-thumb {
   transform: scale(1.16);
@@ -2904,7 +2964,7 @@ html.tray-menu-page body {
   --glow-blue: #2563eb;
   --glow-cyan: #0284c7;
   --glow-teal: #0d9488;
-  --glow-amber: #c27803;
+  --glow-amber: #9a5800;
   --glow-green: #16a34a;
   --glow-red: #dc2626;
   --card-glow-strength: 10%;
@@ -4306,6 +4366,11 @@ html.tray-menu-page body {
 .ui-radio-dot.active {
   background: #ffffff;
   border-color: #ffffff;
+}
+
+:root[data-light-ui="true"]:not([data-theme="liquidglass"]) .ui-radio-dot.active {
+  background: radial-gradient(circle, #ffffff 0 2.5px, #181a20 3px);
+  border-color: #181a20;
 }
 
 :root[data-theme="liquidglass"] .ui-radio-dot.active {

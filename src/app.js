@@ -1,6 +1,7 @@
-import { initStudioThemes, applyStudioTheme, getVisibleThemes } from "./studio-theme.js";
+import { STUDIO_THEMES, initStudioThemes, applyStudioTheme, getVisibleThemes } from "./studio-theme.js";
 import { initCustomSelects } from "./desktop-kit/select.js";
 import { initCustomColorPickers } from "./desktop-kit/color-picker.js";
+import { initHumanScroll, refreshHumanScroll, attachCardTilt } from "./human-kit/human-scroll.js";
 import {
   initRangeScrollWheel,
   initStudioMicroInteractions,
@@ -13,6 +14,26 @@ import {
 import { checkForGithubUpdate, triggerAppUpdate } from "./desktop-kit/updater.js";
 
 const APP_VERSION = "0.3.0";
+
+function getHumanThemes() {
+  const visible = getVisibleThemes();
+  const alabaster = { id: "alabaster", name: "Alabaster Craft", tag: "CREAM" };
+  const idx = visible.findIndex((t) => t.id === "daylight");
+  if (idx >= 0) {
+    return [...visible.slice(0, idx + 1), alabaster, ...visible.slice(idx + 1)];
+  }
+  return [visible[0] || STUDIO_THEMES[0], alabaster, ...visible.slice(1)];
+}
+
+function applyAppTheme(themeId) {
+  const normalized = !themeId || themeId === "stealth" ? "obsidian" : themeId;
+  if (normalized === "alabaster") {
+    document.documentElement.dataset.theme = "alabaster";
+    document.documentElement.dataset.lightUi = "true";
+    return "alabaster";
+  }
+  return applyStudioTheme(normalized);
+}
 
 // ============================================================================
 // Tauri IPC Bridge
@@ -34,11 +55,11 @@ const LIB_PAGE_SIZE = 24;
 const REQ_PAGE_SIZE = 15;
 
 const QUALITY_TIERS = [
-  { id: "auto", label: "Auto (Direct / 20 Mbps)", badge: "AUTO", bps: 20_000_000, forceTranscode: false },
-  { id: "20m", label: "1080p High (20 Mbps)", badge: "1080P", bps: 20_000_000, forceTranscode: true },
-  { id: "10m", label: "1080p (10 Mbps)", badge: "1080P", bps: 10_000_000, forceTranscode: true },
-  { id: "4m", label: "720p (4 Mbps)", badge: "720P", bps: 4_000_000, forceTranscode: true },
-  { id: "1.5m", label: "480p (1.5 Mbps)", badge: "480P", bps: 1_500_000, forceTranscode: true },
+  { id: "auto", label: "Auto (Direct / 20 Mbps)", badge: "Auto", bps: 20_000_000, forceTranscode: false },
+  { id: "20m", label: "1080p High (20 Mbps)", badge: "1080p", bps: 20_000_000, forceTranscode: true },
+  { id: "10m", label: "1080p (10 Mbps)", badge: "1080p", bps: 10_000_000, forceTranscode: true },
+  { id: "4m", label: "720p (4 Mbps)", badge: "720p", bps: 4_000_000, forceTranscode: true },
+  { id: "1.5m", label: "480p (1.5 Mbps)", badge: "480p", bps: 1_500_000, forceTranscode: true },
 ];
 
 const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
@@ -284,25 +305,40 @@ function resolveJellyfinId(item) {
 }
 
 function statusLabel(mediaStatus, jfId) {
-  if (jfId || mediaStatus === 5) return { text: "Available", cls: "is-available" };
-  if (mediaStatus === 4) return { text: "Partial", cls: "is-available" };
-  if (mediaStatus === 3) return { text: "Processing", cls: "is-processing" };
-  if (mediaStatus === 2) return { text: "Pending", cls: "is-pending" };
+  if (jfId || mediaStatus === 5) return { text: "Available", cls: "ok", statusKey: "available" };
+  if (mediaStatus === 4) return { text: "Partial", cls: "warn", statusKey: "partial" };
+  if (mediaStatus === 3) return { text: "Processing", cls: "purple", statusKey: "processing" };
+  if (mediaStatus === 2) return { text: "Pending", cls: "warn", statusKey: "processing" };
   return null;
 }
 
 function updateTopbarTelemetry() {
   const pill = document.getElementById("telemetryPill");
-  if (!pill) return;
+  const sideCard = document.getElementById("sidebarServerCard");
+  const sideText = document.getElementById("sidebarServerText");
+  let label = "Setup required";
   if (state.jellyfinConnected && state.seerrConnected) {
-    pill.textContent = "Jellyfin + Seerr Online";
+    label = "Jellyfin + Seerr online";
   } else if (state.jellyfinConnected) {
-    pill.textContent = "Jellyfin Online";
+    label = "Jellyfin online";
   } else if (state.seerrConnected) {
-    pill.textContent = "Seerr Online · Sign in Jellyfin";
-  } else {
-    pill.textContent = "Setup Required";
+    label = "Seerr online";
   }
+  if (pill) pill.textContent = label;
+  if (sideText) sideText.textContent = label;
+  if (sideCard) {
+    sideCard.classList.toggle("is-online", state.jellyfinConnected && state.seerrConnected);
+    sideCard.classList.toggle(
+      "is-partial",
+      (state.jellyfinConnected || state.seerrConnected) && !(state.jellyfinConnected && state.seerrConnected)
+    );
+  }
+  const sideLib = document.getElementById("sideCountLib");
+  if (sideLib) sideLib.textContent = String(state.libraryTotal || state.library.length || 0);
+  const sideReq = document.getElementById("sideCountReq");
+  if (sideReq) sideReq.textContent = String(state.requestsTotal || state.requestItems.length || 0);
+  const sideStubs = document.getElementById("sideCountStubs");
+  if (sideStubs) sideStubs.textContent = String(state.config?.ui?.ticketStubs?.length || 0);
 }
 
 function syncPinButtons() {
@@ -559,9 +595,9 @@ function wireMovieCardInteractions(card, item, parentReactiveCard) {
     const populateBackfill = (url) => {
       if (!url || !card.isConnected) return;
       item.posterUrl = url;
-      const box = card.querySelector(".fs-poster-box");
-      const fb = box?.querySelector(".fs-poster-fallback");
-      if (box && fb) {
+      const art = card.querySelector(".fs-poster-art") || card.querySelector(".fs-poster-box");
+      const fb = art?.querySelector(".fs-poster-fallback");
+      if (art && fb) {
         const newImg = document.createElement("img");
         newImg.src = url;
         newImg.alt = item.title || "";
@@ -584,65 +620,32 @@ function wireMovieCardInteractions(card, item, parentReactiveCard) {
     }
   }
 
-  let rafId = 0;
-  let lastX = 0;
-  let lastY = 0;
-
-  card.addEventListener("pointerenter", () => {
-    card.classList.add("is-tilting");
-    const url = card.dataset.posterUrl || item.posterUrl;
-    if (url && posterColorCache.has(url) && parentReactiveCard) {
-      applyReactiveCardGlow(parentReactiveCard, posterColorCache.get(url));
-    }
-  });
-
-  card.addEventListener("pointermove", (e) => {
-    if (document.hidden || document.documentElement.dataset.theme === "liquidglass") return;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    if (rafId) return;
-    rafId = requestAnimationFrame(() => {
-      rafId = 0;
-      const rect = card.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const x = Math.max(0, Math.min(rect.width, lastX - rect.left));
-      const y = Math.max(0, Math.min(rect.height, lastY - rect.top));
-      const nx = x / rect.width - 0.5;
-      const ny = y / rect.height - 0.5;
-      card.style.setProperty("--mx", `${x.toFixed(1)}px`);
-      card.style.setProperty("--my", `${y.toFixed(1)}px`);
-      card.style.setProperty("--rx", `${(-ny * 10).toFixed(2)}deg`);
-      card.style.setProperty("--ry", `${(nx * 10).toFixed(2)}deg`);
-    });
-  });
-
-  card.addEventListener("pointerleave", () => {
-    if (rafId) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-    }
-    card.classList.remove("is-tilting");
-    card.style.setProperty("--rx", "0deg");
-    card.style.setProperty("--ry", "0deg");
-    if (parentReactiveCard) {
-      const fallback =
-        (state.selectedItem?.posterUrl && posterColorCache.get(state.selectedItem.posterUrl)) ||
-        parentReactiveCard.dataset.restingGlow;
-      if (fallback) applyReactiveCardGlow(parentReactiveCard, fallback);
-    }
-  });
+  // Human Interface Kit v3 weighted ±4.5° 3D card tilt + cursor-tracking specular glare
+  attachCardTilt(card, 4.5);
 }
 
 // ============================================================================
-// Navigation, Detail History & Window Mode
+// Navigation, Sidebar Sync, Detail History & Window Mode
 // ============================================================================
-function getScrollElForView(view) {
-  if (view === "home") return document.getElementById("libraryScroll");
-  if (view === "discover") return document.getElementById("discoverScroll");
-  if (view === "finder") return document.getElementById("finderScroll");
-  if (view === "requests") return document.getElementById("requestsScroll");
-  if (view === "detail") return document.getElementById("detailScroll");
-  return null;
+function getScrollElForView(_view) {
+  return document.getElementById("mainWorkspace");
+}
+
+function syncSidebarNavState() {
+  const view = state.activeView === "detail" ? state.lastListView : state.activeView;
+  let expectedAction = "";
+  if (view === "home") {
+    expectedAction = `lib:${state.libraryFilter || "all"}`;
+  } else if (view === "discover") {
+    expectedAction = "view:discover";
+  } else if (view === "requests") {
+    expectedAction = "view:requests";
+  } else if (view === "finder") {
+    expectedAction = `finder:${state.finder.mode || "matcher"}`;
+  }
+  document.querySelectorAll("#appSidebar [data-side-action]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.sideAction === expectedAction);
+  });
 }
 
 function selectView(view, { preserveHistory = false } = {}) {
@@ -657,14 +660,19 @@ function selectView(view, { preserveHistory = false } = {}) {
   }
 
   state.activeView = view;
+  const shell = document.getElementById("appShell");
+  if (shell) shell.dataset.activeView = view;
 
   const navHighlight = view === "detail" ? state.lastListView : view;
-  document.querySelectorAll("#mainNav .ui-nav-item").forEach((btn) => {
+  document.querySelectorAll("#mainNav .ui-seg-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === navHighlight);
   });
+  syncSidebarNavState();
 
   const workspace = document.getElementById("mainWorkspace");
-  workspace.classList.toggle("is-locked-pane", view !== "settings");
+  if (workspace && !preserveHistory && view !== "player") {
+    workspace.scrollTop = 0;
+  }
 
   let activePane = null;
   document.querySelectorAll("[data-pane]").forEach((pane) => {
@@ -673,12 +681,13 @@ function selectView(view, { preserveHistory = false } = {}) {
     if (show) activePane = pane;
   });
 
-  if (activePane) {
-    requestAnimationFrame(() => {
-      syncAllSlidingPills(true, activePane);
-      if (view === "player") sampleAmbilightFrame(true);
-    });
-  }
+  requestAnimationFrame(() => {
+    const topNav = document.getElementById("mainNav");
+    if (topNav) syncAllSlidingPills(false, topNav);
+    if (activePane) syncAllSlidingPills(true, activePane);
+    refreshHumanScroll();
+    if (view === "player") sampleAmbilightFrame(true);
+  });
 
   if (view === "discover" && state.seerrConnected && state.discoverItems.length === 0) {
     loadDiscover(true);
@@ -913,8 +922,8 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
   selectInspectorItem(item);
   selectView("detail", { preserveHistory: true });
 
-  const detailScroll = document.getElementById("detailScroll");
-  if (detailScroll) detailScroll.scrollTop = 0;
+  const workspace = document.getElementById("mainWorkspace");
+  if (workspace) workspace.scrollTop = 0;
 
   const detailCard = document.getElementById("detailCard");
   const headerTitle = document.getElementById("detailHeaderTitle");
@@ -924,7 +933,7 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
 
   headerTitle.textContent = item.title || "Media Details";
   const initialJfId = resolveJellyfinId(item);
-  headerSubtag.textContent = initialJfId ? "IN JELLYFIN · LOADING DETAILS…" : "LOADING DETAILS…";
+  headerSubtag.textContent = initialJfId ? "Available in library · Loading details…" : "Loading details…";
   headerActions.innerHTML = "";
 
   if (item.posterUrl) {
@@ -1005,10 +1014,10 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
   const badge = statusLabel(mediaStatus, finalJfId);
   headerTitle.textContent = title;
   headerSubtag.textContent = finalJfId
-    ? "AVAILABLE IN JELLYFIN"
+    ? "Available in Jellyfin"
     : badge
-    ? `SEERR · ${badge.text.toUpperCase()}`
-    : "NOT REQUESTED";
+    ? `Seerr · ${badge.text}`
+    : "Not requested";
 
   if (posterUrl) {
     getPosterColor(posterUrl).then((color) => {
@@ -1401,6 +1410,7 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     const recsGrid = body.querySelector('[data-role="recs-grid"]');
     appendPosterCards(recsGrid, recommendations, "seerr", detailCard);
   }
+  refreshHumanScroll();
 }
 
 // ============================================================================
@@ -1454,7 +1464,7 @@ function renderFinderWatchlist() {
   if (!sec || !grid || !countEl) return;
 
   const list = getWatchlist();
-  countEl.textContent = `${list.length} SAVED`;
+  countEl.textContent = `${list.length} saved`;
   if (list.length === 0) {
     sec.hidden = true;
     grid.innerHTML = "";
@@ -1522,25 +1532,25 @@ function updateFinderHeaderTelemetry() {
   if (tagEl) {
     const parts = [];
     if (mustGenres.length > 0) {
-      parts.push(`${mustGenres.length} ★ MUST`);
+      parts.push(`${mustGenres.length} ★ Must`);
     }
     if (softCount > 0) {
-      parts.push(`≥${minReq}/${softCount} MATCH`);
+      parts.push(`≥${minReq}/${softCount} Match`);
     }
     if (excludeGenres.length > 0) {
-      parts.push(`${excludeGenres.length} EXCLUDED`);
+      parts.push(`${excludeGenres.length} Excluded`);
     }
     if (eras.length > 0) {
-      parts.push(eras.join(" / ").toUpperCase());
+      parts.push(eras.join(" / "));
     }
     if (acclaimed) {
-      parts.push("★ 7.5+ REQUIRED");
+      parts.push("★ 7.5+ Required");
     }
     tagEl.textContent =
-      parts.length === 0 ? "0 FILTERS · PURE SURPRISE ROLL" : parts.join(" · ");
+      parts.length === 0 ? "0 filters · Surprise roll" : parts.join(" · ");
   }
   if (histEl) {
-    histEl.textContent = `${state.finder.seenKeys.length} ROLLED`;
+    histEl.textContent = `${state.finder.seenKeys.length} rolled`;
   }
 }
 
@@ -1965,6 +1975,8 @@ function selectFinderMode(mode) {
   if (mode === "stubs") {
     renderTicketStubs();
   }
+  syncSidebarNavState();
+  refreshHumanScroll();
 }
 
 async function startMovieBracket() {
@@ -2400,7 +2412,8 @@ function renderTicketStubs() {
   if (!grid || !countEl) return;
 
   const list = getTicketStubs();
-  countEl.textContent = `${list.length} STUB${list.length === 1 ? "" : "S"}`;
+  countEl.textContent = `${list.length} stub${list.length === 1 ? "" : "s"}`;
+  updateTopbarTelemetry();
   if (list.length === 0) {
     grid.innerHTML = `<div class="fs-finder-empty" style="grid-column: 1 / -1;"><div class="ui-card-title">No Ticket Stubs Yet</div><div class="ui-row-desc">Finish a movie (or click <strong>🎟 Save Stub</strong> on any movie's detail page) to start your movie-night scrapbook.</div></div>`;
     return;
@@ -2493,39 +2506,42 @@ function createPosterCardElement(raw, source, parentReactiveCard) {
   const badge = statusLabel(item.mediaStatus, jfId);
   const key = source === "jellyfin" ? `jf:${item.id}` : `tmdb:${item.mediaType}:${item.tmdbId}`;
   const isSelected = state.selectedItem?.key === key;
+  const hasProgress = item.playedPercentage > 1 && item.playedPercentage < 96;
 
   const card = document.createElement("button");
   card.type = "button";
-  card.className = `fs-media-card${isSelected ? " is-selected" : ""}`;
+  card.className = `fs-media-card hi-card-interactive${isSelected ? " is-selected" : ""}`;
   card.dataset.role = "media-card";
   card.dataset.itemKey = key;
+  card.dataset.status = hasProgress ? "progress" : badge?.statusKey || "neutral";
 
-  const progressHtml =
-    item.playedPercentage > 1 && item.playedPercentage < 96
-      ? `<div class="fs-progress-track"><div class="fs-progress-fill" style="width:${item.playedPercentage.toFixed(1)}%"></div></div>`
-      : "";
+  const progressHtml = hasProgress
+    ? `<div class="fs-progress-track"><div class="fs-progress-fill" style="width:${item.playedPercentage.toFixed(1)}%"></div></div>`
+    : "";
 
   const badgeHtml = badge
     ? `<span class="fs-badge ${badge.cls}">${esc(badge.text)}</span>`
-    : "";
-  const typeTag = `<span class="fs-badge">${item.mediaType === "tv" ? "TV" : "MOVIE"}</span>`;
+    : "<span></span>";
+  const typeTag = `<span class="fs-badge is-poster-type">${item.mediaType === "tv" ? "Series" : "Movie"}</span>`;
 
   const posterHtml = item.posterUrl
     ? `<img src="${esc(item.posterUrl)}" alt="${esc(item.title)}" />`
     : `<div class="fs-poster-fallback">${esc(item.title)}</div>`;
 
-  const metaParts = [];
-  if (item.year) metaParts.push(item.year);
-  if (typeof item.rating === "number" && item.rating > 0) metaParts.push(`★ ${item.rating.toFixed(1)}`);
+  const leftMeta = item.year ? String(item.year) : item.subtitle || "";
+  const rightMeta =
+    typeof item.rating === "number" && item.rating > 0 ? `★ ${item.rating.toFixed(1)}` : "";
 
   card.innerHTML = `
     <div class="fs-poster-box">
-      ${posterHtml}
+      <div class="fs-poster-art">${posterHtml}</div>
       <div class="fs-badge-row">${badgeHtml}${typeTag}</div>
       ${progressHtml}
     </div>
-    <div class="fs-media-title">${esc(item.title)}</div>
-    <div class="fs-media-meta">${esc(metaParts.join(" · ") || item.subtitle || "")}</div>
+    <div class="fs-poster-foot">
+      <div class="fs-media-title">${esc(item.title)}</div>
+      <div class="fs-media-meta"><span>${esc(leftMeta)}</span><span>${esc(rightMeta)}</span></div>
+    </div>
   `;
 
   wireMovieCardInteractions(card, item, parentReactiveCard);
@@ -2609,7 +2625,55 @@ function createRequestRowElement(req) {
   return row;
 }
 
+function renderContinueHero() {
+  const sec = document.getElementById("continueHeroSection");
+  const rail = document.getElementById("continueHeroRail");
+  const countBadge = document.getElementById("continueHeroCount");
+  if (!sec || !rail || !countBadge) return;
+
+  const items = state.continueWatching.slice(0, 6);
+  if (items.length === 0) {
+    sec.hidden = true;
+    rail.innerHTML = "";
+    return;
+  }
+
+  sec.hidden = false;
+  countBadge.textContent = `${state.continueWatching.length} active`;
+  rail.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const item of items) {
+    const pct = Math.min(100, Math.max(2, Math.round(item.playedPercentage || 0)));
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "fs-continue-chip";
+    chip.innerHTML = `
+      <div class="fs-continue-thumb">
+        ${item.posterUrl ? `<img src="${esc(item.posterUrl)}" alt="${esc(item.title)}" />` : `<div class="fs-poster-fallback">${esc((item.title || "?").slice(0, 1))}</div>`}
+      </div>
+      <div class="fs-continue-info">
+        <div class="fs-continue-title">${esc(item.title)}</div>
+        <div class="fs-continue-sub">${esc(item.subtitle || "Resume")} · ${pct}%</div>
+        <div class="fs-continue-bar"><div class="fs-continue-bar-fill" style="width:${pct}%"></div></div>
+      </div>
+    `;
+    attachResilientImage(chip.querySelector("img"), item.title);
+    chip.addEventListener("click", () =>
+      playJellyfinItem(item.id, {
+        mediaType: item.mediaType,
+        title: item.title,
+        year: item.year,
+        tmdbId: item.tmdbId,
+        resumeSeconds: (item.playbackPositionTicks || 0) / 10_000_000,
+      })
+    );
+    frag.appendChild(chip);
+  }
+  rail.appendChild(frag);
+}
+
 function renderDockQueues() {
+  renderContinueHero();
   const cwList = document.getElementById("dockContinueList");
   const cwCount = document.getElementById("dockContinueCount");
   const cwSlice = state.continueWatching.slice(0, 5);
@@ -2631,7 +2695,7 @@ function renderDockQueues() {
           <div class="fs-dock-item-title">${esc(item.title)}</div>
           <div class="fs-dock-item-sub">${esc(item.subtitle || "Resume")} · ${pct}%</div>
         </div>
-        <span class="ui-pill">Play</span>
+        <span class="fs-badge cyan">Play</span>
       `;
       btn.addEventListener("click", () =>
         playJellyfinItem(item.id, {
@@ -2689,18 +2753,32 @@ function selectInspectorItem(item) {
 
   const body = document.getElementById("inspectorBody");
   const statusTag = document.getElementById("inspectorStatusTag");
+  const inspectorCard = document.getElementById("dockInspectorSection");
   const jfId = resolveJellyfinId(item);
   const badge = statusLabel(item.mediaStatus, jfId);
+  const hasProgress = item.playedPercentage > 1 && item.playedPercentage < 96;
 
+  if (inspectorCard) {
+    inspectorCard.classList.remove("glow-cyan", "glow-green", "glow-purple", "glow-amber");
+    if (hasProgress || item.isPreshowPreview) inspectorCard.classList.add("glow-cyan");
+    else if (jfId || item.mediaStatus === 5) inspectorCard.classList.add("glow-green");
+    else if (item.mediaStatus === 4) inspectorCard.classList.add("glow-amber");
+    else if (item.mediaStatus === 3 || item.mediaStatus === 2) inspectorCard.classList.add("glow-purple");
+    else inspectorCard.classList.add("glow-cyan");
+  }
+
+  statusTag.className = `fs-badge ${
+    hasProgress || item.isPreshowPreview ? "cyan" : badge?.cls || ""
+  }`.trim();
   statusTag.textContent = item.isPreshowPreview
     ? jfId
-      ? "TRAILER · IN LIBRARY"
-      : "NOW PREVIEWING"
+      ? "Trailer · In library"
+      : "Now previewing"
     : jfId
-    ? "IN JELLYFIN"
+    ? "Available"
     : badge
-    ? badge.text.toUpperCase()
-    : "NOT REQUESTED";
+    ? badge.text
+    : "Not requested";
 
   const posterHtml = item.posterUrl
     ? `<img src="${esc(item.posterUrl)}" alt="${esc(item.title)}" />`
@@ -2865,7 +2943,7 @@ async function loadJellyfinHome() {
   } catch (_) {
     state.jellyfinConnected = false;
     updateTopbarTelemetry();
-    document.getElementById("libraryCountTag").textContent = "NOT CONNECTED";
+    document.getElementById("libraryCountTag").textContent = "Not connected";
     document.getElementById("libraryGrid").innerHTML =
       `<div class="fs-empty-hint">Connect your Jellyfin server in Settings to browse and watch your library.</div>`;
   }
@@ -2892,14 +2970,15 @@ async function loadLibraryPage(reset = false) {
     state.jellyfinConnected = true;
     state.libraryTotal = page.totalCount;
     state.libraryHasMore = page.hasMore;
+    updateTopbarTelemetry();
 
     const grid = document.getElementById("libraryGrid");
     const cardSection = document.getElementById("libraryCard");
     if (reset) {
       state.library = page.items || [];
       renderFullPosterGrid(grid, state.library, "jellyfin");
-      const sc = document.getElementById("libraryScroll");
-      if (sc) sc.scrollTop = 0;
+      const sc = document.getElementById("mainWorkspace");
+      if (sc && state.activeView === "home") sc.scrollTop = 0;
     } else {
       const added = page.items || [];
       state.library.push(...added);
@@ -2907,7 +2986,8 @@ async function loadLibraryPage(reset = false) {
     }
 
     document.getElementById("libraryCountTag").textContent =
-      `${state.library.length} OF ${state.libraryTotal} TITLES`;
+      `${state.library.length} of ${state.libraryTotal} titles`;
+    refreshHumanScroll();
   } catch (_) {
     if (reset) {
       state.libraryHasMore = false;
@@ -2915,7 +2995,7 @@ async function loadLibraryPage(reset = false) {
   } finally {
     if (gen === state.libraryGen) {
       state.libraryLoadingMore = false;
-      if (sentinel) sentinel.textContent = state.libraryHasMore ? "" : "";
+      if (sentinel) sentinel.textContent = "";
     }
   }
 }
@@ -2947,15 +3027,20 @@ async function loadDiscover(reset = false) {
     if (reset) {
       state.discoverItems = res.items || [];
       renderFullPosterGrid(grid, state.discoverItems, "seerr");
-      const sc = document.getElementById("discoverScroll");
-      if (sc) sc.scrollTop = 0;
+      const sc = document.getElementById("mainWorkspace");
+      if (sc && state.activeView === "discover") sc.scrollTop = 0;
     } else {
       const added = res.items || [];
       state.discoverItems.push(...added);
       appendPosterCards(grid, added, "seerr", cardSection);
     }
+    const catName =
+      state.discoverCategory === "tv"
+        ? "Series"
+        : state.discoverCategory.charAt(0).toUpperCase() + state.discoverCategory.slice(1);
     document.getElementById("discoverTag").textContent =
-      `${state.discoverCategory.toUpperCase()} · ${state.discoverItems.length} LOADED`;
+      `${catName} · ${state.discoverItems.length} loaded`;
+    refreshHumanScroll();
   } catch (_) {
     if (reset) {
       state.seerrConnected = false;
@@ -3004,8 +3089,8 @@ async function loadRequests(reset = false) {
         for (const r of state.requestItems) frag.appendChild(createRequestRowElement(r));
         list.appendChild(frag);
       }
-      const sc = document.getElementById("requestsScroll");
-      if (sc) sc.scrollTop = 0;
+      const sc = document.getElementById("mainWorkspace");
+      if (sc && state.activeView === "requests") sc.scrollTop = 0;
       renderDockQueues();
     } else {
       const added = res.items || [];
@@ -3016,7 +3101,8 @@ async function loadRequests(reset = false) {
     }
 
     document.getElementById("requestsTag").textContent =
-      `${state.requestItems.length} OF ${state.requestsTotal} REQUESTS`;
+      `${state.requestItems.length} of ${state.requestsTotal} requests`;
+    refreshHumanScroll();
   } catch (_) {
     if (reset) {
       state.seerrConnected = false;
@@ -3034,25 +3120,26 @@ async function loadRequests(reset = false) {
 
 function setupInfiniteScrollSentinels() {
   if (typeof IntersectionObserver === "undefined") return;
+  const root = document.getElementById("mainWorkspace");
+  if (!root) return;
 
-  const bindSentinel = (scrollId, sentinelId, onMore) => {
-    const root = document.getElementById(scrollId);
+  const bindSentinel = (sentinelId, expectedView, onMore) => {
     const sentinel = document.getElementById(sentinelId);
-    if (!root || !sentinel) return;
+    if (!sentinel) return;
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
+        if (state.activeView === expectedView && entries.some((e) => e.isIntersecting)) {
           onMore();
         }
       },
-      { root, rootMargin: "320px" }
+      { root, rootMargin: "340px" }
     );
     obs.observe(sentinel);
   };
 
-  bindSentinel("libraryScroll", "librarySentinel", () => loadLibraryPage(false));
-  bindSentinel("discoverScroll", "discoverSentinel", () => loadDiscover(false));
-  bindSentinel("requestsScroll", "requestsSentinel", () => loadRequests(false));
+  bindSentinel("librarySentinel", "home", () => loadLibraryPage(false));
+  bindSentinel("discoverSentinel", "discover", () => loadDiscover(false));
+  bindSentinel("requestsSentinel", "requests", () => loadRequests(false));
 }
 
 // ============================================================================
@@ -3235,12 +3322,22 @@ function updateVolumeUI() {
   syncSliderFill(slider);
 }
 
+function applySubtitleAppearancePrefs() {
+  if (!captionLayer) return;
+  const pct = Math.min(180, Math.max(60, Number(state.config?.ui?.subtitleSizePct ?? 100)));
+  const col = state.config?.ui?.subtitleColor || "#ffffff";
+  captionLayer.style.setProperty("--sub-scale", (pct / 100).toFixed(2));
+  captionLayer.style.setProperty("--sub-color", col);
+}
+
 function updateCaptionsAtTime(curSec) {
   if (state.isPipActive || state.selectedSubtitleIndex < 0 || state.vttCues.length === 0) {
     captionLayer.hidden = true;
     return;
   }
-  const active = state.vttCues.filter((c) => curSec >= c.start && curSec <= c.end);
+  const offsetSec = Number(state.config?.ui?.subtitleOffsetMs ?? 0) / 1000;
+  const lookupSec = curSec - offsetSec;
+  const active = state.vttCues.filter((c) => lookupSec >= c.start && lookupSec <= c.end);
   if (active.length === 0) {
     captionLayer.hidden = true;
   } else {
@@ -5064,6 +5161,24 @@ function hydrateSettingsForm(cfg) {
   swStubs.classList.toggle("on", stubsOn);
   swStubs.setAttribute("aria-checked", String(stubsOn));
 
+  const inpSubSize = document.getElementById("inpSubSize");
+  if (inpSubSize) {
+    inpSubSize.value = String(Math.min(180, Math.max(60, Number(cfg.ui.subtitleSizePct ?? 100))));
+  }
+  const inpSubOffset = document.getElementById("inpSubOffset");
+  if (inpSubOffset) {
+    const offSec = Number(cfg.ui.subtitleOffsetMs ?? 0) / 1000;
+    inpSubOffset.value = String(Math.abs(offSec) < 0.01 ? 0 : Number(offSec.toFixed(2)));
+  }
+  const subCol = (cfg.ui.subtitleColor || "#ffffff").toLowerCase();
+  const inpSubCol = document.getElementById("inpSubtitleColor");
+  if (inpSubCol) inpSubCol.value = subCol;
+  const subSwatch = document.getElementById("subColorMainSwatch");
+  if (subSwatch) subSwatch.style.setProperty("--swatch", subCol);
+  const subHex = document.getElementById("subColorMainHex");
+  if (subHex) subHex.textContent = subCol.toUpperCase();
+  applySubtitleAppearancePrefs();
+
   const swSync = document.getElementById("swSyncProgress");
   swSync.classList.toggle("on", !!cfg.ui.reportWatchProgress);
   swSync.setAttribute("aria-checked", String(!!cfg.ui.reportWatchProgress));
@@ -5094,12 +5209,12 @@ function collectServerForm() {
 }
 
 // ============================================================================
-// Boot Sequence (Mandatory 5 Design-System Initializers)
+// Boot Sequence (Mandatory Design-System + Human Kit v3 Initializers)
 // ============================================================================
 async function boot() {
-  const initialTheme = initStudioThemes();
+  const initialTheme = initStudioThemes("obsidian");
   const themeSelect = document.getElementById("themeSelect");
-  for (const t of getVisibleThemes()) {
+  for (const t of getHumanThemes()) {
     const opt = document.createElement("option");
     opt.value = t.id;
     opt.textContent = t.name;
@@ -5107,15 +5222,20 @@ async function boot() {
   }
   themeSelect.value = initialTheme;
 
+  const shellEl = document.getElementById("appShell");
+  if (shellEl) shellEl.dataset.activeView = state.activeView;
+
   initCustomSelects();
   initCustomColorPickers();
   initRangeScrollWheel();
   initStudioMicroInteractions();
+  initHumanScroll();
   setupInfiniteScrollSentinels();
   initFinderTagsUI();
 
   themeSelect.addEventListener("change", () => {
-    applyStudioTheme(themeSelect.value);
+    applyAppTheme(themeSelect.value);
+    requestAnimationFrame(() => syncAllSlidingPills(true));
     sampleAmbilightFrame(true);
     if (state.config) {
       state.config.ui.theme = themeSelect.value;
@@ -5123,10 +5243,39 @@ async function boot() {
     }
   });
 
-  // Topbar navigation & Detail Back button
-  document.querySelectorAll("#mainNav .ui-nav-item").forEach((btn) => {
+  // Topbar .ui-seg-group navigation, Left Soft Sidebar & Detail Back button
+  document.querySelectorAll("#mainNav .ui-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => selectView(btn.dataset.view));
   });
+
+  document.querySelectorAll("#appSidebar [data-side-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const act = btn.dataset.sideAction || "";
+      if (act.startsWith("lib:")) {
+        const filter = act.slice(4);
+        selectView("home");
+        if (state.libraryFilter !== filter) {
+          state.libraryFilter = filter;
+          state.librarySearchResults = null;
+          document.getElementById("librarySearchInput").value = "";
+          document.getElementById("btnLibrarySearchClear").hidden = true;
+          document.querySelectorAll("#libraryFilterSeg .ui-seg-btn").forEach((b) => {
+            b.classList.toggle("active", b.dataset.filter === filter);
+          });
+          syncAllSlidingPills(false, document.getElementById("libraryFilterSeg"));
+          loadLibraryPage(true);
+        }
+        syncSidebarNavState();
+      } else if (act.startsWith("view:")) {
+        selectView(act.slice(5));
+      } else if (act.startsWith("finder:")) {
+        selectView("finder");
+        selectFinderMode(act.slice(7));
+        syncAllSlidingPills(false, document.getElementById("finderModeSeg"));
+      }
+    });
+  });
+
   document.getElementById("btnDetailBack").addEventListener("click", goBackFromDetail);
 
   document.getElementById("btnPin").addEventListener("click", togglePin);
@@ -5167,6 +5316,7 @@ async function boot() {
       state.librarySearchResults = null;
       document.getElementById("librarySearchInput").value = "";
       document.getElementById("btnLibrarySearchClear").hidden = true;
+      syncSidebarNavState();
       loadLibraryPage(true);
     });
   });
@@ -5237,7 +5387,7 @@ async function boot() {
           throw err;
         }
       },
-      { pendingLabel: isBracket ? "DEALING…" : "ROLLING…", okLabel: isBracket ? "READY ✓" : "FOUND ✓" }
+      { pendingLabel: isBracket ? "Dealing…" : "Rolling…", okLabel: isBracket ? "Ready ✓" : "Found ✓" }
     );
   });
 
@@ -5252,7 +5402,7 @@ async function boot() {
           throw err;
         }
       },
-      { pendingLabel: "DEALING…", okLabel: "READY ✓" }
+      { pendingLabel: "Dealing…", okLabel: "Ready ✓" }
     )
   );
 
@@ -5266,7 +5416,7 @@ async function boot() {
       syncSliderFill(tmYearSlider);
     }
     const badge = document.getElementById("tmYearBadge");
-    if (badge) badge.textContent = `YEAR ${y}`;
+    if (badge) badge.textContent = `Year ${y}`;
     const readout = document.getElementById("tmYearReadout");
     if (readout) readout.textContent = String(y);
     document.querySelectorAll("#tmDecadePresets .fs-tag-chip").forEach((c) => {
@@ -5283,22 +5433,22 @@ async function boot() {
     runButtonAction(
       e.currentTarget,
       () => launchTimeMachineReel(state.finder.tmYear),
-      { pendingLabel: "TUNING…", okLabel: "ROLLING ✓" }
+      { pendingLabel: "Tuning…", okLabel: "Rolling ✓" }
     )
   );
 
   // Refresh & Search capsules
   document.getElementById("btnRefreshLibrary").addEventListener("click", (e) =>
-    runButtonAction(e.currentTarget, loadJellyfinHome, { pendingLabel: "SYNCING…", okLabel: "SYNCED ✓" })
+    runButtonAction(e.currentTarget, loadJellyfinHome, { pendingLabel: "Syncing…", okLabel: "Synced ✓" })
   );
   document.getElementById("btnRefreshDiscover").addEventListener("click", (e) =>
     runButtonAction(e.currentTarget, () => {
       state.isDiscoverSearch = false;
       return loadDiscover(true);
-    }, { pendingLabel: "LOADING…", okLabel: "UPDATED ✓" })
+    }, { pendingLabel: "Loading…", okLabel: "Updated ✓" })
   );
   document.getElementById("btnRefreshRequests").addEventListener("click", (e) =>
-    runButtonAction(e.currentTarget, () => loadRequests(true), { pendingLabel: "LOADING…", okLabel: "UPDATED ✓" })
+    runButtonAction(e.currentTarget, () => loadRequests(true), { pendingLabel: "Loading…", okLabel: "Updated ✓" })
   );
 
   const libInput = document.getElementById("librarySearchInput");
@@ -5314,7 +5464,8 @@ async function boot() {
       state.librarySearchResults = null;
       renderFullPosterGrid(document.getElementById("libraryGrid"), state.library, "jellyfin");
       document.getElementById("libraryCountTag").textContent =
-        `${state.library.length} OF ${state.libraryTotal} TITLES`;
+        `${state.library.length} of ${state.libraryTotal} titles`;
+      refreshHumanScroll();
       return;
     }
 
@@ -5329,7 +5480,8 @@ async function boot() {
           if (libInput.value.trim() === q) {
             state.librarySearchResults = items;
             renderFullPosterGrid(document.getElementById("libraryGrid"), items, "jellyfin");
-            document.getElementById("libraryCountTag").textContent = `${items.length} MATCHES`;
+            document.getElementById("libraryCountTag").textContent = `${items.length} matches`;
+            refreshHumanScroll();
           }
         } catch (_) {}
       }, 280);
@@ -5342,7 +5494,8 @@ async function boot() {
     libClear.hidden = true;
     renderFullPosterGrid(document.getElementById("libraryGrid"), state.library, "jellyfin");
     document.getElementById("libraryCountTag").textContent =
-      `${state.library.length} OF ${state.libraryTotal} TITLES`;
+      `${state.library.length} of ${state.libraryTotal} titles`;
+    refreshHumanScroll();
     libInput.focus();
   });
 
@@ -5367,7 +5520,8 @@ async function boot() {
             state.discoverItems = items;
             state.discoverHasMore = false;
             renderFullPosterGrid(document.getElementById("discoverGrid"), items, "seerr");
-            document.getElementById("discoverTag").textContent = `${items.length} RESULTS`;
+            document.getElementById("discoverTag").textContent = `${items.length} results`;
+            refreshHumanScroll();
           }
         } catch (_) {}
       }, 300);
@@ -5845,7 +5999,7 @@ async function boot() {
         showToast(`Signed in to ${res.serverName}`, "ok");
         await loadJellyfinHome();
       },
-      { pendingLabel: "SIGNING IN…", okLabel: "SIGNED IN ✓" }
+      { pendingLabel: "Signing in…", okLabel: "Signed in ✓" }
     );
   });
 
@@ -5859,7 +6013,7 @@ async function boot() {
         document.getElementById("jellyfinStatusDesc").textContent = `${st.serverName} v${st.version}`;
         showToast(`Jellyfin OK: ${st.serverName}`, "ok");
       },
-      { pendingLabel: "TESTING…", okLabel: "ONLINE ✓" }
+      { pendingLabel: "Testing…", okLabel: "Online ✓" }
     );
   });
 
@@ -5882,7 +6036,7 @@ async function boot() {
         showToast(`Signed in to Seerr as ${res.displayName}`, "ok");
         await Promise.all([loadDiscover(true), loadRequests(true)]);
       },
-      { pendingLabel: "SIGNING IN…", okLabel: "SIGNED IN ✓" }
+      { pendingLabel: "Signing in…", okLabel: "Signed in ✓" }
     );
   });
 
@@ -5900,7 +6054,7 @@ async function boot() {
         showToast(`Seerr OK${ver}`, "ok");
         await Promise.all([loadDiscover(true), loadRequests(true)]);
       },
-      { pendingLabel: "TESTING…", okLabel: "ONLINE ✓" }
+      { pendingLabel: "Testing…", okLabel: "Online ✓" }
     );
   });
 
@@ -5914,7 +6068,7 @@ async function boot() {
         showToast("Server settings saved", "ok");
         await Promise.allSettled([loadJellyfinHome(), loadDiscover(true), loadRequests(true)]);
       },
-      { pendingLabel: "SAVING…", okLabel: "SAVED ✓" }
+      { pendingLabel: "Saving…", okLabel: "Saved ✓" }
     );
   });
 
@@ -6044,6 +6198,66 @@ async function boot() {
     }
   });
 
+  // Separated .ui-stepper controls for Subtitle Scale (%) and Subtitle Timing Offset (s)
+  const inpSubSize = document.getElementById("inpSubSize");
+  const commitSubSize = (rawVal) => {
+    const next = Math.min(180, Math.max(60, Math.round(Number(rawVal) || 100)));
+    if (inpSubSize) inpSubSize.value = String(next);
+    if (state.config) {
+      state.config.ui.subtitleSizePct = next;
+      applySubtitleAppearancePrefs();
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  };
+  document.querySelectorAll("#stepperSubSize .ui-stepper-btn").forEach((b) => {
+    b.addEventListener("click", () => commitSubSize(Number(inpSubSize?.value || 100) + Number(b.dataset.step)));
+  });
+  inpSubSize?.addEventListener("change", () => commitSubSize(inpSubSize.value));
+
+  const inpSubOffset = document.getElementById("inpSubOffset");
+  const commitSubOffset = (rawSec) => {
+    const clampedSec = Math.min(15, Math.max(-15, Math.round((Number(rawSec) || 0) * 4) / 4));
+    const normSec = Math.abs(clampedSec) < 0.01 ? 0 : clampedSec;
+    if (inpSubOffset) inpSubOffset.value = String(normSec);
+    if (state.config) {
+      state.config.ui.subtitleOffsetMs = Math.round(normSec * 1000);
+      if (videoEl) updateCaptionsAtTime(videoEl.currentTime || 0);
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  };
+  document.querySelectorAll("#stepperSubOffset .ui-stepper-btn").forEach((b) => {
+    b.addEventListener("click", () =>
+      commitSubOffset(Number(inpSubOffset?.value || 0) + Number(b.dataset.step))
+    );
+  });
+  inpSubOffset?.addEventListener("change", () => commitSubOffset(inpSubOffset.value));
+
+  // Subtitle Color Picker & 28x28 Centered Swatch Presets
+  const inpSubColor = document.getElementById("inpSubtitleColor");
+  const commitSubColor = (hex) => {
+    const clean = (hex || "#ffffff").trim().toLowerCase();
+    if (inpSubColor) inpSubColor.value = clean;
+    const sw = document.getElementById("subColorMainSwatch");
+    if (sw) sw.style.setProperty("--swatch", clean);
+    const hx = document.getElementById("subColorMainHex");
+    if (hx) hx.textContent = clean.toUpperCase();
+    if (state.config) {
+      state.config.ui.subtitleColor = clean;
+      applySubtitleAppearancePrefs();
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
+  };
+  inpSubColor?.addEventListener("input", () => commitSubColor(inpSubColor.value));
+  inpSubColor?.addEventListener("change", () => commitSubColor(inpSubColor.value));
+  document.querySelectorAll("[data-sub-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => commitSubColor(btn.dataset.subPreset));
+  });
+
+  // Persist MPV executable path edits directly from Settings too
+  document.getElementById("inpMpvPath")?.addEventListener("change", () => {
+    invoke("save_server_config", { servers: collectServerForm() }).catch(() => {});
+  });
+
   wireUpdateCheckButton(document.getElementById("btnCheckUpdate"), {
     currentVersion: APP_VERSION,
     statusEl: document.getElementById("updateStatusDesc"),
@@ -6075,13 +6289,17 @@ async function boot() {
     syncPinButtons();
     syncCompactAspectLockUI();
     if (cfg.ui.theme) {
-      themeSelect.value = cfg.ui.theme;
-      applyStudioTheme(cfg.ui.theme);
+      const appliedTheme = applyAppTheme(cfg.ui.theme);
+      themeSelect.value = appliedTheme;
     }
     hydrateSettingsForm(cfg);
     renderFinderWatchlist();
     renderTicketStubs();
     startAmbilightPoller();
+    requestAnimationFrame(() => {
+      syncAllSlidingPills(true);
+      refreshHumanScroll();
+    });
 
     const tasks = [];
     if (cfg.servers.jellyfinUrl && cfg.servers.jellyfinToken && cfg.servers.jellyfinUserId) {

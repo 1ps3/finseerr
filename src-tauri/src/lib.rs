@@ -135,6 +135,13 @@ async fn update_ui_prefs(
     cfg.ui.skip_intro_and_up_next = prefs.skip_intro_and_up_next;
     cfg.ui.collect_ticket_stubs = prefs.collect_ticket_stubs;
     cfg.ui.compact_lock_aspect = prefs.compact_lock_aspect;
+    cfg.ui.subtitle_size_pct = prefs.subtitle_size_pct.clamp(60, 180);
+    cfg.ui.subtitle_offset_ms = prefs.subtitle_offset_ms.clamp(-15_000, 15_000);
+    cfg.ui.subtitle_color = if prefs.subtitle_color.trim().is_empty() {
+        "#ffffff".to_string()
+    } else {
+        prefs.subtitle_color.trim().to_string()
+    };
     cfg.ui.watchlist = prefs.watchlist;
     cfg.ui.ticket_stubs = prefs.ticket_stubs;
     let out = cfg.ui.clone();
