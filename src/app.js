@@ -816,8 +816,8 @@ let sampleActiveCount = 0;
 const sampleQueue = [];
 
 function runNextPosterSample() {
-  // Keep concurrency gentle (2) so color sampling never competes with visible poster downloads
-  while (sampleActiveCount < 2 && sampleQueue.length > 0) {
+  // Keep concurrency gentle (3) so color sampling never competes with visible poster downloads
+  while (sampleActiveCount < 3 && sampleQueue.length > 0) {
     const job = sampleQueue.shift();
     sampleActiveCount++;
     job().finally(() => {
@@ -984,44 +984,116 @@ function applyReactiveCardGlow(cardSection, color) {
   cardSection.style.setProperty("--card-accent", color);
 }
 
+const posterGlowEntries = new WeakMap();
+const cardGlowQueue = [];
+let cardGlowActive = 0;
+
+function drainCardGlowQueue() {
+  while (cardGlowActive < 3 && cardGlowQueue.length > 0) {
+    const { card, rec } = cardGlowQueue.shift();
+    if (rec.done || !card.isConnected) {
+      rec.inQueue = false;
+      posterGlowObserver?.unobserve(card);
+      continue;
+    }
+    if (!rec.visible && !rec.forced) {
+      rec.inQueue = false;
+      continue;
+    }
+    cardGlowActive++;
+    getPosterColor(rec.url)
+      .then((color) => {
+        rec.done = true;
+        rec.inQueue = false;
+        posterGlowObserver?.unobserve(card);
+        if (color && card.isConnected) {
+          rec.apply(color);
+        }
+      })
+      .finally(() => {
+        cardGlowActive--;
+        drainCardGlowQueue();
+      });
+  }
+}
+
+function enqueueCardPosterGlow(card, rec, forced = false) {
+  if (!rec || rec.done || !rec.url) return;
+  if (forced) rec.forced = true;
+  if (posterColorCache.has(rec.url)) {
+    rec.done = true;
+    rec.inQueue = false;
+    posterGlowObserver?.unobserve(card);
+    rec.apply(posterColorCache.get(rec.url));
+    return;
+  }
+  if (rec.inQueue) return;
+  rec.inQueue = true;
+  if (forced) {
+    cardGlowQueue.unshift({ card, rec });
+  } else {
+    cardGlowQueue.push({ card, rec });
+  }
+  drainCardGlowQueue();
+}
+
+const posterGlowObserver =
+  typeof IntersectionObserver !== "undefined"
+    ? new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const card = entry.target;
+            const rec = posterGlowEntries.get(card);
+            if (!rec || rec.done) {
+              posterGlowObserver.unobserve(card);
+              continue;
+            }
+            rec.visible = entry.isIntersecting;
+            if (entry.isIntersecting) {
+              enqueueCardPosterGlow(card, rec, false);
+            }
+          }
+        },
+        { root: null, rootMargin: "120px 0px", threshold: 0.01 }
+      )
+    : null;
+
 function wireMovieCardInteractions(card, item, parentReactiveCard) {
-  const applyPosterGlowWhenReady = (url) => {
-    if (!url) return;
-    card.dataset.posterUrl = url;
-    getPosterColor(url).then((color) => {
-      if (!color) return;
-      card.style.setProperty("--poster-glow", color);
-      if (parentReactiveCard && !parentReactiveCard.dataset.restingGlow) {
-        parentReactiveCard.dataset.restingGlow = color;
-        applyReactiveCardGlow(parentReactiveCard, color);
-      }
-      if (card.matches(":hover") && parentReactiveCard) {
-        applyReactiveCardGlow(parentReactiveCard, color);
-      }
-    });
+  const applyPosterGlowColor = (color) => {
+    if (!color) return;
+    card.style.setProperty("--poster-glow", color);
+    if (parentReactiveCard && !parentReactiveCard.dataset.restingGlow) {
+      parentReactiveCard.dataset.restingGlow = color;
+      applyReactiveCardGlow(parentReactiveCard, color);
+    }
+    if (card.matches(":hover") && parentReactiveCard) {
+      applyReactiveCardGlow(parentReactiveCard, color);
+    }
   };
 
-  let colorRequested = false;
-  const requestPosterGlow = (url) => {
-    if (!url || colorRequested) return;
-    colorRequested = true;
-    applyPosterGlowWhenReady(url);
+  let glowRec = null;
+  const observePosterGlow = (url) => {
+    if (!url || glowRec) return;
+    card.dataset.posterUrl = url;
+    if (posterColorCache.has(url)) {
+      glowRec = { url, visible: true, inQueue: false, done: true, forced: false, apply: applyPosterGlowColor };
+      applyPosterGlowColor(posterColorCache.get(url));
+      return;
+    }
+    glowRec = { url, visible: false, inQueue: false, done: false, forced: false, apply: applyPosterGlowColor };
+    posterGlowEntries.set(card, glowRec);
+    if (posterGlowObserver) {
+      posterGlowObserver.observe(card);
+    } else {
+      enqueueCardPosterGlow(card, glowRec, true);
+    }
+    card.addEventListener("pointerenter", () => enqueueCardPosterGlow(card, glowRec, true), { passive: true });
   };
 
   const imgEl = card.querySelector("img");
   if (imgEl && item.posterUrl) {
-    if (posterColorCache.has(item.posterUrl)) {
-      const cached = posterColorCache.get(item.posterUrl);
-      colorRequested = true;
-      card.style.setProperty("--poster-glow", cached);
-      if (parentReactiveCard && !parentReactiveCard.dataset.restingGlow) {
-        parentReactiveCard.dataset.restingGlow = cached;
-        applyReactiveCardGlow(parentReactiveCard, cached);
-      }
-    }
-    // Sample poster glow lazily on hover (zero off-screen IPC/canvas storm during scrolling)
     attachResilientImage(imgEl, item.title);
-    card.addEventListener("pointerenter", () => requestPosterGlow(item.posterUrl), { passive: true });
+    observePosterGlow(item.posterUrl);
   } else if (!item.posterUrl && item.tmdbId && state.seerrConnected) {
     // Backfill missing Jellyfin poster (e.g. upcoming/placeholder series) from Seerr TMDB metadata!
     const cacheKey = `${item.mediaType || "movie"}:${item.tmdbId}`;
@@ -1038,7 +1110,7 @@ function wireMovieCardInteractions(card, item, parentReactiveCard) {
         newImg.decoding = "async";
         fb.replaceWith(newImg);
         attachResilientImage(newImg, item.title);
-        card.addEventListener("pointerenter", () => requestPosterGlow(url), { passive: true });
+        observePosterGlow(url);
       }
     };
     if (tmdbBackfillCache.has(cacheKey)) {
