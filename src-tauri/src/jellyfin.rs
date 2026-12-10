@@ -1734,7 +1734,7 @@ pub async fn get_playback_info(
                     "Protocol": "hls",
                     "MaxAudioChannels": "2",
                     "MinSegments": 2,
-                    "BreakOnNonKeyFrames": false
+                    "BreakOnNonKeyFrames": true
                 },
                 {
                     "Container": "ts",
@@ -1745,7 +1745,39 @@ pub async fn get_playback_info(
                     "Protocol": "hls",
                     "MaxAudioChannels": "2",
                     "MinSegments": 2,
-                    "BreakOnNonKeyFrames": false
+                    "BreakOnNonKeyFrames": true
+                }
+            ],
+            "CodecProfiles": [
+                {
+                    "Type": "Video",
+                    "Codec": "h264",
+                    "Conditions": [
+                        {
+                            "Condition": "NotEquals",
+                            "Property": "IsAnamorphic",
+                            "Value": "true",
+                            "IsRequired": false
+                        },
+                        {
+                            "Condition": "EqualsAny",
+                            "Property": "VideoProfile",
+                            "Value": "high|main|baseline|constrained baseline",
+                            "IsRequired": false
+                        },
+                        {
+                            "Condition": "LessThanEqual",
+                            "Property": "VideoLevel",
+                            "Value": "51",
+                            "IsRequired": false
+                        },
+                        {
+                            "Condition": "LessThanEqual",
+                            "Property": "VideoBitDepth",
+                            "Value": "8",
+                            "IsRequired": false
+                        }
+                    ]
                 }
             ],
             "SubtitleProfiles": [
@@ -1831,7 +1863,7 @@ pub async fn get_playback_info(
     );
 
     let mut fallback_hls = format!(
-        "{base}/Videos/{item_id}/master.m3u8?MediaSourceId={media_source_id}&DeviceId={DEVICE_ID}&PlaySessionId={play_session_id}&api_key={token}&VideoCodec=h264&AudioCodec=aac,mp3&MaxStreamingBitrate={max_bitrate}&TranscodingMaxAudioChannels=2&SegmentContainer=mp4&MinSegments=2&BreakOnNonKeyFrames=false"
+        "{base}/Videos/{item_id}/master.m3u8?MediaSourceId={media_source_id}&DeviceId={DEVICE_ID}&PlaySessionId={play_session_id}&api_key={token}&VideoCodec=h264&AudioCodec=aac,mp3&MaxStreamingBitrate={max_bitrate}&TranscodingMaxAudioChannels=2&SegmentContainer=mp4&MinSegments=2&BreakOnNonKeyFrames=true"
     );
     if let Some(aidx) = selected_audio_index {
         fallback_hls.push_str(&format!("&AudioStreamIndex={aidx}"));

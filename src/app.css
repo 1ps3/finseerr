@@ -145,7 +145,6 @@ html.is-snapped body {
 /* Solid Rounded 13px .hi-canvas Frame (NEVER masked!) + Inner .hi-canvas-scroll Fade Wrapper */
 #mainCanvasFrame.hi-canvas {
   overflow: hidden;
-  isolation: isolate;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -2145,10 +2144,15 @@ html.is-compact-mode body {
   object-fit: cover;
 }
 
-.fs-player-stage:fullscreen,
-.fs-player-stage:fullscreen video {
+.fs-player-stage:fullscreen {
   border-radius: 0 !important;
   clip-path: none !important;
+}
+
+.hi-shell.mode-compact .fs-player-stage:fullscreen video,
+.fs-player-stage:fullscreen video {
+  border-radius: 0 !important;
+  clip-path: none;
   object-fit: contain !important;
 }
 

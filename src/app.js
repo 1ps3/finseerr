@@ -4682,8 +4682,8 @@ function updateTimelineUI() {
 // ============================================================================
 const AMBI_W = 96;
 const AMBI_H = 54;
-const AMBI_DETECT_W = 48;
-const AMBI_DETECT_H = 64;
+const AMBI_DETECT_W = 64;
+const AMBI_DETECT_H = 256;
 
 let ambilightRafId = null;
 let ambilightPrimed = false;
@@ -4714,6 +4714,7 @@ function getAmbilightBuffers() {
     return { canvas: c, ctx: c.getContext("2d", opts) };
   };
   ambilightBuffers = {
+    sample: make(AMBI_W, AMBI_H),
     raw: make(AMBI_W, AMBI_H),
     smooth: make(AMBI_W, AMBI_H),
     blur: make(AMBI_W, AMBI_H),
@@ -4763,7 +4764,7 @@ function clearAmbilightCanvases() {
 function detectBakedLetterbox(vw, vh, now) {
   const currentlyClipped =
     ambilightCrop.top > 0 || ambilightCrop.bottom > 0 || ambilightCrop.left > 0 || ambilightCrop.right > 0;
-  const intervalMs = currentlyClipped ? 180 : 350;
+  const intervalMs = currentlyClipped ? 600 : 1000;
   if (ambilightLastCropDetectAt > 0 && now - ambilightLastCropDetectAt < intervalMs) {
     return;
   }
@@ -4783,12 +4784,12 @@ function detectBakedLetterbox(vw, vh, now) {
     // Ignore fade-to-black / very dark frames so crop neither clips nor un-clips falsely
     if (maxFrameLuma < 36) return;
 
-    const DARK = 14;
+    const DARK = 18;
     const maxV = Math.floor(AMBI_DETECT_H * 0.28);
     const maxH = Math.floor(AMBI_DETECT_W * 0.25);
 
     const isRowDark = (y) => {
-      for (let x = 3; x < AMBI_DETECT_W - 3; x++) {
+      for (let x = 4; x < AMBI_DETECT_W - 4; x++) {
         const idx = (y * AMBI_DETECT_W + x) * 4;
         const luma = (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
         if (luma >= DARK) return false;
@@ -4797,7 +4798,7 @@ function detectBakedLetterbox(vw, vh, now) {
     };
 
     const isColDark = (x) => {
-      for (let y = 3; y < AMBI_DETECT_H - 3; y++) {
+      for (let y = 12; y < AMBI_DETECT_H - 12; y += 2) {
         const idx = (y * AMBI_DETECT_W + x) * 4;
         const luma = (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
         if (luma >= DARK) return false;
@@ -4815,18 +4816,22 @@ function detectBakedLetterbox(vw, vh, now) {
     let rightBars = 0;
     while (rightBars < maxH && isColDark(AMBI_DETECT_W - 1 - rightBars)) rightBars++;
 
-    const rawTb = Math.abs(topBars - botBars) <= 2 ? Math.min(topBars, botBars) : 0;
-    const rawLr = Math.abs(leftBars - rightBars) <= 2 ? Math.min(leftBars, rightBars) : 0;
+    const symTolV = Math.max(2, Math.round(AMBI_DETECT_H * 0.03));
+    const symTolH = Math.max(2, Math.round(AMBI_DETECT_W * 0.04));
+    const rawTb = Math.abs(topBars - botBars) <= symTolV ? Math.min(topBars, botBars) : 0;
+    const rawLr = Math.abs(leftBars - rightBars) <= symTolH ? Math.min(leftBars, rightBars) : 0;
 
-    // Require at least 3 vertical rows (~4.7%) or 2 horizontal cols (~4.2%) and keep a small safety margin
-    const measV = rawTb >= 3 ? Math.min(0.25, (rawTb - 0.25) / AMBI_DETECT_H) : 0;
-    const measH = rawLr >= 2 ? Math.min(0.25, (rawLr - 0.25) / AMBI_DETECT_W) : 0;
+    // Require at least ~4% bar depth; include +0.35 row to absorb sub-row downscale blending so no black seam remains
+    const minV = Math.max(3, Math.round(AMBI_DETECT_H * 0.04));
+    const minH = Math.max(2, Math.round(AMBI_DETECT_W * 0.04));
+    const measV = rawTb >= minV ? Math.min(0.25, (rawTb + 0.35) / AMBI_DETECT_H) : 0;
+    const measH = rawLr >= minH ? Math.min(0.25, (rawLr + 0.25) / AMBI_DETECT_W) : 0;
 
     // Asymmetric hysteresis:
     // - Shrink / un-clip IMMEDIATELY when content expands (e.g. IMAX aspect-ratio switch)
-    // - Grow / clip CONSERVATIVELY (require 4 consecutive pure-black detections ~1.4s)
-    const shrunkV = measV < ambilightCrop.top - 0.01;
-    const shrunkH = measH < ambilightCrop.left - 0.01;
+    // - Grow / clip CONSERVATIVELY (require 2 consecutive detections)
+    const shrunkV = measV < ambilightCrop.top - 0.004;
+    const shrunkH = measH < ambilightCrop.left - 0.004;
     if (shrunkV || shrunkH) {
       ambilightCrop = {
         top: shrunkV ? measV : ambilightCrop.top,
@@ -4838,19 +4843,19 @@ function detectBakedLetterbox(vw, vh, now) {
       return;
     }
 
-    const grewV = measV > ambilightCrop.top + 0.01;
-    const grewH = measH > ambilightCrop.left + 0.01;
+    const grewV = measV > ambilightCrop.top + 0.004;
+    const grewH = measH > ambilightCrop.left + 0.004;
     if (grewV || grewH) {
       const samePending =
-        Math.abs(measV - ambilightPendingCrop.top) < 0.025 &&
-        Math.abs(measH - ambilightPendingCrop.left) < 0.025;
+        Math.abs(measV - ambilightPendingCrop.top) < 0.015 &&
+        Math.abs(measH - ambilightPendingCrop.left) < 0.015;
       if (samePending) {
         ambilightPendingCount++;
       } else {
         ambilightPendingCrop = { top: measV, bottom: measV, left: measH, right: measH };
         ambilightPendingCount = 1;
       }
-      if (ambilightPendingCount >= 4) {
+      if (ambilightPendingCount >= 2) {
         ambilightCrop = { ...ambilightPendingCrop };
         ambilightPendingCount = 0;
       }
@@ -4902,16 +4907,21 @@ function ensureAmbilightFalloffMask(picX, picY, picW, picH, bleedLeft, bleedTop,
 }
 
 function paintAmbilightPipeline(vw, vh, crop, picX, picY, picW, picH, bleedLeft, bleedTop, fieldW, fieldH, stageH, alpha, forceImmediate) {
-  const { raw, smooth, blur, mask } = getAmbilightBuffers();
+  const { sample, raw, smooth, blur, mask } = getAmbilightBuffers();
+  const fctx = sample.ctx;
   const rctx = raw.ctx;
   const sctx = smooth.ctx;
   const bctx = blur.ctx;
-  if (!rctx || !sctx || !bctx) return null;
+  if (!fctx || !rctx || !sctx || !bctx) return null;
 
   const sx = vw * crop.left;
   const sy = vh * crop.top;
   const sw = Math.max(1, vw * (1 - crop.left - crop.right));
   const sh = Math.max(1, vh * (1 - crop.top - crop.bottom));
+
+  // Sample the active video frame ONCE per tick into a tiny 96x54 offscreen buffer (9x fewer GPU video texture reads)
+  fctx.globalAlpha = 1;
+  fctx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, AMBI_W, AMBI_H);
 
   const cx0 = ((picX + bleedLeft) / fieldW) * AMBI_W;
   const cy0 = ((picY + bleedTop) / fieldH) * AMBI_H;
@@ -4920,20 +4930,20 @@ function paintAmbilightPipeline(vw, vh, crop, picX, picY, picW, picH, bleedLeft,
   const cx1 = cx0 + cw;
   const cy1 = cy0 + ch;
 
-  const stripH = Math.max(1, sh * 0.14);
-  const stripW = Math.max(1, sw * 0.12);
-  const insetX = sw * 0.02;
-  const insetY = sh * 0.02;
+  const stripH = Math.max(1, AMBI_H * 0.14);
+  const stripW = Math.max(1, AMBI_W * 0.12);
+  const insetX = AMBI_W * 0.02;
+  const insetY = AMBI_H * 0.02;
 
   // 1. Project active video & mirrored edge strips 1:1 aligned to the movie's true edges
   rctx.globalAlpha = 1;
-  rctx.drawImage(videoEl, sx, sy, sw, sh, cx0, cy0, cw, ch);
+  rctx.drawImage(sample.canvas, 0, 0, AMBI_W, AMBI_H, cx0, cy0, cw, ch);
 
   if (cy0 > 0.05) {
     rctx.save();
     rctx.translate(0, cy0);
     rctx.scale(1, -1);
-    rctx.drawImage(videoEl, sx, sy + insetY, sw, stripH, cx0, 0, cw, cy0);
+    rctx.drawImage(sample.canvas, 0, insetY, AMBI_W, stripH, cx0, 0, cw, cy0);
     rctx.restore();
   }
   if (cy1 < AMBI_H - 0.05) {
@@ -4941,14 +4951,14 @@ function paintAmbilightPipeline(vw, vh, crop, picX, picY, picW, picH, bleedLeft,
     rctx.save();
     rctx.translate(0, cy1);
     rctx.scale(1, -1);
-    rctx.drawImage(videoEl, sx, sy + sh - insetY - stripH, sw, stripH, cx0, -botH, cw, botH);
+    rctx.drawImage(sample.canvas, 0, AMBI_H - insetY - stripH, AMBI_W, stripH, cx0, -botH, cw, botH);
     rctx.restore();
   }
   if (cx0 > 0.05) {
     rctx.save();
     rctx.translate(cx0, 0);
     rctx.scale(-1, 1);
-    rctx.drawImage(videoEl, sx + insetX, sy, stripW, sh, 0, cy0, cx0, ch);
+    rctx.drawImage(sample.canvas, insetX, 0, stripW, AMBI_H, 0, cy0, cx0, ch);
     rctx.restore();
   }
   if (cx1 < AMBI_W - 0.05) {
@@ -4956,22 +4966,22 @@ function paintAmbilightPipeline(vw, vh, crop, picX, picY, picW, picH, bleedLeft,
     rctx.save();
     rctx.translate(cx1, 0);
     rctx.scale(-1, 1);
-    rctx.drawImage(videoEl, sx + sw - insetX - stripW, sy, stripW, sh, -rightW, cy0, rightW, ch);
+    rctx.drawImage(sample.canvas, AMBI_W - insetX - stripW, 0, stripW, AMBI_H, -rightW, cy0, rightW, ch);
     rctx.restore();
   }
 
   // 4 corners
   if (cx0 > 0.05 && cy0 > 0.05) {
-    rctx.drawImage(videoEl, sx + insetX, sy + insetY, stripW, stripH, 0, 0, cx0, cy0);
+    rctx.drawImage(sample.canvas, insetX, insetY, stripW, stripH, 0, 0, cx0, cy0);
   }
   if (cx1 < AMBI_W - 0.05 && cy0 > 0.05) {
-    rctx.drawImage(videoEl, sx + sw - insetX - stripW, sy + insetY, stripW, stripH, cx1, 0, AMBI_W - cx1, cy0);
+    rctx.drawImage(sample.canvas, AMBI_W - insetX - stripW, insetY, stripW, stripH, cx1, 0, AMBI_W - cx1, cy0);
   }
   if (cx0 > 0.05 && cy1 < AMBI_H - 0.05) {
-    rctx.drawImage(videoEl, sx + insetX, sy + sh - insetY - stripH, stripW, stripH, 0, cy1, cx0, AMBI_H - cy1);
+    rctx.drawImage(sample.canvas, insetX, AMBI_H - insetY - stripH, stripW, stripH, 0, cy1, cx0, AMBI_H - cy1);
   }
   if (cx1 < AMBI_W - 0.05 && cy1 < AMBI_H - 0.05) {
-    rctx.drawImage(videoEl, sx + sw - insetX - stripW, sy + sh - insetY - stripH, stripW, stripH, cx1, cy1, AMBI_W - cx1, AMBI_H - cy1);
+    rctx.drawImage(sample.canvas, AMBI_W - insetX - stripW, AMBI_H - insetY - stripH, stripW, stripH, cx1, cy1, AMBI_W - cx1, AMBI_H - cy1);
   }
 
   // 2. Smooth temporal interpolation (delta-time damped)
@@ -5000,18 +5010,25 @@ function paintAmbilightPipeline(vw, vh, crop, picX, picY, picW, picH, bleedLeft,
   return blur.canvas;
 }
 
+function getAmbilightMode(uiPrefs = state.config?.ui) {
+  const raw = uiPrefs?.cinemaAmbilightMode;
+  if (raw === "off" || raw === "basic" || raw === "heavy") return raw;
+  return uiPrefs?.cinemaAmbilight === false ? "off" : "basic";
+}
+
 function canRunAmbilight() {
   const hasActiveMedia = Boolean(state.nowPlaying || state.preshow.active || state.singleTrailerActive);
+  const mode = getAmbilightMode();
   const settingOn =
-    state.config?.ui?.cinemaAmbilight !== false &&
+    mode !== "off" &&
     document.documentElement.dataset.theme !== "liquidglass";
-  if (!settingOn || !hasActiveMedia) return { enabled: false, visible: false };
+  if (!settingOn || !hasActiveMedia) return { enabled: false, visible: false, mode: "off" };
 
   const visible =
     state.activeView === "player" ||
     state.windowMode === "compact" ||
     Boolean(document.fullscreenElement);
-  return { enabled: true, visible };
+  return { enabled: true, visible, mode };
 }
 
 function sampleAmbilightFrame(forceImmediate = false) {
@@ -5020,7 +5037,7 @@ function sampleAmbilightFrame(forceImmediate = false) {
   const outerCanvas = document.getElementById("ambilightOuterCanvas");
   if (!pane || !stageCanvas) return;
 
-  const { enabled, visible } = canRunAmbilight();
+  const { enabled, visible, mode } = canRunAmbilight();
   if (!enabled) {
     if (pane.classList.contains("has-ambilight") || ambilightRafId !== null) {
       clearAmbilightCanvases();
@@ -5084,9 +5101,20 @@ function sampleAmbilightFrame(forceImmediate = false) {
     }
   }
 
-  // Throttled automatic detection of baked-in 2.39:1 black bars (fast un-clip, conservative clip)
-  if (forceImmediate) ambilightLastCropDetectAt = 0;
-  detectBakedLetterbox(vw, vh, now);
+  // Only run CPU/GPU black-bar detection & <video> clipping in Heavy mode
+  if (mode === "heavy") {
+    if (forceImmediate) ambilightLastCropDetectAt = 0;
+    detectBakedLetterbox(vw, vh, now);
+  } else if (
+    ambilightCrop.top > 0 ||
+    ambilightCrop.bottom > 0 ||
+    ambilightCrop.left > 0 ||
+    ambilightCrop.right > 0
+  ) {
+    ambilightCrop = { top: 0, bottom: 0, left: 0, right: 0 };
+    ambilightPendingCrop = { top: 0, bottom: 0, left: 0, right: 0 };
+    ambilightPendingCount = 0;
+  }
 
   const fitScale = Math.min(stageW / vw, stageH / vh);
   const fitW = vw * fitScale;
@@ -5097,14 +5125,14 @@ function sampleAmbilightFrame(forceImmediate = false) {
   const hasBakedBar =
     ambilightCrop.top > 0 || ambilightCrop.bottom > 0 || ambilightCrop.left > 0 || ambilightCrop.right > 0;
   // Never clip <video> when a burned-in bitmap subtitle track (PGS/VOBSUB) is active, as text may sit in the black bar
-  const allowClip = hasBakedBar && state.burnedSubtitleIndex === null;
+  const allowClip = mode === "heavy" && hasBakedBar && state.burnedSubtitleIndex === null;
   const activeCrop = allowClip ? ambilightCrop : { top: 0, bottom: 0, left: 0, right: 0 };
 
   if (allowClip) {
-    const clipTopPx = Math.max(0, Math.floor(fitY + activeCrop.top * fitH));
-    const clipBotPx = Math.max(0, Math.floor(stageH - (fitY + fitH - activeCrop.bottom * fitH)));
-    const clipLeftPx = Math.max(0, Math.floor(fitX + activeCrop.left * fitW));
-    const clipRightPx = Math.max(0, Math.floor(stageW - (fitX + fitW - activeCrop.right * fitW)));
+    const clipTopPx = Math.max(0, Math.ceil(fitY + activeCrop.top * fitH));
+    const clipBotPx = Math.max(0, Math.ceil(stageH - (fitY + fitH - activeCrop.bottom * fitH)));
+    const clipLeftPx = Math.max(0, Math.ceil(fitX + activeCrop.left * fitW));
+    const clipRightPx = Math.max(0, Math.ceil(stageW - (fitX + fitW - activeCrop.right * fitW)));
     setVideoAmbilightClip(`inset(${clipTopPx}px ${clipRightPx}px ${clipBotPx}px ${clipLeftPx}px)`);
   } else {
     setVideoAmbilightClip("");
@@ -5178,6 +5206,11 @@ function startAmbilightPoller() {
     ambilightLayoutKey = "";
     ambilightMaskKey = "";
     requestAnimationFrame(() => sampleAmbilightFrame(true));
+    setTimeout(() => {
+      ambilightLayoutKey = "";
+      ambilightMaskKey = "";
+      sampleAmbilightFrame(true);
+    }, 180);
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
@@ -5435,6 +5468,7 @@ function showPreshowTriviaSlide(factText, kicker = "DID YOU KNOW?") {
 }
 
 async function destroyHlsAndSession() {
+  clearPlaybackStallWatchdog();
   if (state.hls) {
     try {
       state.hls.destroy();
@@ -5781,7 +5815,105 @@ function renderGearPopover() {
   }
 }
 
+let playbackStallTimer = null;
+let playbackStallTime = -1;
+let playbackStallAttempts = 0;
+let playbackLastAdvancingTime = -1;
+
+function clearPlaybackStallWatchdog() {
+  if (playbackStallTimer !== null) {
+    clearTimeout(playbackStallTimer);
+    playbackStallTimer = null;
+  }
+  playbackStallTime = -1;
+  playbackStallAttempts = 0;
+}
+
+function tryNudgeOverBufferHole(maxHoleSec = 3.0) {
+  if (!videoEl || videoEl.paused || videoEl.ended || !videoEl.buffered) return false;
+  const cur = videoEl.currentTime || 0;
+  for (let i = 0; i < videoEl.buffered.length; i++) {
+    const start = videoEl.buffered.start(i);
+    const end = videoEl.buffered.end(i);
+    if (start > cur + 0.02 && start - cur <= maxHoleSec && end > start + 0.1) {
+      try {
+        videoEl.currentTime = start + 0.05;
+        videoEl.play().catch(() => {});
+        return true;
+      } catch (_) {}
+    }
+  }
+  return false;
+}
+
+function armPlaybackStallWatchdog() {
+  if (
+    !videoEl ||
+    videoEl.paused ||
+    videoEl.ended ||
+    state.isScrubbing ||
+    state.preshow.active ||
+    state.singleTrailerActive ||
+    !state.nowPlaying
+  ) {
+    clearPlaybackStallWatchdog();
+    return;
+  }
+  if (playbackStallTimer !== null) return;
+  playbackStallTime = videoEl.currentTime || 0;
+  const tick = () => {
+    playbackStallTimer = null;
+    if (
+      !videoEl ||
+      videoEl.paused ||
+      videoEl.ended ||
+      state.isScrubbing ||
+      state.preshow.active ||
+      state.singleTrailerActive ||
+      !state.nowPlaying
+    ) {
+      clearPlaybackStallWatchdog();
+      return;
+    }
+    const cur = videoEl.currentTime || 0;
+    if (Math.abs(cur - playbackStallTime) > 0.15) {
+      clearPlaybackStallWatchdog();
+      return;
+    }
+    playbackStallAttempts++;
+    if (tryNudgeOverBufferHole(3.0)) {
+      playbackStallTime = videoEl.currentTime || cur;
+      if (playbackStallAttempts < 4) {
+        playbackStallTimer = setTimeout(tick, 3500);
+      }
+      return;
+    }
+    if (state.hls) {
+      if (playbackStallAttempts === 1) {
+        state.hls.startLoad(cur);
+      } else if (playbackStallAttempts === 2) {
+        state.hls.recoverMediaError();
+      } else if (playbackStallAttempts === 3) {
+        try {
+          state.hls.swapAudioCodec();
+        } catch (_) {}
+        state.hls.recoverMediaError();
+      }
+    } else if (playbackStallAttempts === 1) {
+      try {
+        videoEl.currentTime = cur + 0.1;
+        videoEl.play().catch(() => {});
+      } catch (_) {}
+    }
+    if (playbackStallAttempts < 4) {
+      playbackStallTimer = setTimeout(tick, 4000);
+    }
+  };
+  playbackStallTimer = setTimeout(tick, 3500);
+}
+
 function attachMediaSource(info, startAtSeconds, autoPlay) {
+  clearPlaybackStallWatchdog();
   videoEl.poster = info.backdropUrl || info.posterUrl || "";
 
   const onReady = () => {
@@ -5803,6 +5935,7 @@ function attachMediaSource(info, startAtSeconds, autoPlay) {
   };
 
   if (info.isHls && window.Hls?.isSupported()) {
+    videoEl.removeAttribute("crossorigin");
     const hls = new window.Hls({
       enableWorker: true,
       lowLatencyMode: false,
@@ -5810,9 +5943,20 @@ function attachMediaSource(info, startAtSeconds, autoPlay) {
       maxBufferLength: 45,
       maxMaxBufferLength: 90,
       maxBufferSize: 120 * 1000 * 1000,
-      nudgeMaxRetry: 5,
+      maxBufferHole: 1.0,
+      nudgeOffset: 0.2,
+      nudgeMaxRetry: 12,
+      highBufferWatchdogPeriod: 2,
+      fragLoadingTimeOut: 30000,
+      fragLoadingMaxRetry: 6,
+      fragLoadingRetryDelay: 1000,
+      manifestLoadingTimeOut: 20000,
+      levelLoadingTimeOut: 20000,
       startPosition: startAtSeconds > 2 ? startAtSeconds : -1,
     });
+    let lastMediaRecoverAt = 0;
+    let mediaRecoverCount = 0;
+    let lastNetworkRecoverAt = 0;
     state.hls = hls;
     hls.loadSource(info.streamUrl);
     hls.attachMedia(videoEl);
@@ -5828,17 +5972,53 @@ function attachMediaSource(info, startAtSeconds, autoPlay) {
       reportProgress("start");
     });
     hls.on(window.Hls.Events.ERROR, (_ev, data) => {
-      if (data?.fatal) {
-        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-          hls.startLoad();
-        } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError();
-        } else {
-          showToast("Stream error — try switching Quality or Open in MPV", "warn");
+      if (!data) return;
+      if (!data.fatal) {
+        if (data.details === window.Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
+          if (!tryNudgeOverBufferHole(2.5)) {
+            armPlaybackStallWatchdog();
+          }
         }
+        return;
+      }
+      const now = Date.now();
+      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+        if (now - lastNetworkRecoverAt > 2000) {
+          lastNetworkRecoverAt = now;
+          hls.startLoad();
+        }
+      } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+        if (now - lastMediaRecoverAt > 3000) {
+          lastMediaRecoverAt = now;
+          mediaRecoverCount++;
+          if (mediaRecoverCount === 2) {
+            try {
+              hls.swapAudioCodec();
+            } catch (_) {}
+          }
+          if (mediaRecoverCount <= 4) {
+            hls.recoverMediaError();
+          } else {
+            showToast("Stream error — try switching Quality or Open in MPV", "warn");
+          }
+        }
+      } else {
+        showToast("Stream error — try switching Quality or Open in MPV", "warn");
       }
     });
   } else {
+    // Enable CORS on Jellyfin Direct Play so Ambilight can inspect baked-in letterbox bars;
+    // if a reverse proxy strips ACAO headers, automatically fall back to non-CORS playback.
+    let retriedWithoutCors = false;
+    const onDirectCorsFallback = () => {
+      if (retriedWithoutCors || !videoEl.crossOrigin || videoEl.readyState > 0) return;
+      retriedWithoutCors = true;
+      videoEl.removeAttribute("crossorigin");
+      videoEl.src = info.streamUrl;
+      videoEl.load();
+    };
+    videoEl.crossOrigin = "anonymous";
+    videoEl.addEventListener("error", onDirectCorsFallback, { once: true });
     videoEl.src = info.streamUrl;
     videoEl.addEventListener("loadedmetadata", onReady, { once: true });
   }
@@ -6065,6 +6245,7 @@ async function mountNative1080pTrailerStream(stream, { title, subtitle, gen }) {
   revealPlayerControls();
 
   state.companionAudioActive = Boolean(stream.audioUrl);
+  videoEl.removeAttribute("crossorigin");
   videoEl.poster = "";
   videoEl.playbackRate = 1;
   videoEl.src = stream.videoUrl;
@@ -7076,12 +7257,19 @@ function hydrateSettingsForm(cfg) {
   syncSliderFill(iceSlider);
   document.getElementById("iceCreamPctReadout").innerHTML = `${icePct}<span class="ui-unit">%</span>`;
 
-  const swAmbi = document.getElementById("swCinemaAmbilight");
-  const ambiOn = cfg.ui.cinemaAmbilight !== false;
-  swAmbi.classList.toggle("on", ambiOn);
-  swAmbi.setAttribute("aria-checked", String(ambiOn));
-  if (!ambiOn) {
+  const segAmbi = document.getElementById("segCinemaAmbilight");
+  const ambiMode = getAmbilightMode(cfg.ui);
+  if (segAmbi) {
+    for (const btn of segAmbi.querySelectorAll("[data-ambi-mode]")) {
+      const active = btn.dataset.ambiMode === ambiMode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    }
+  }
+  if (ambiMode === "off") {
     clearAmbilightCanvases();
+  } else if (ambiMode === "basic") {
+    setVideoAmbilightClip("");
   }
 
   const swSkip = document.getElementById("swSkipIntroUpNext");
@@ -8361,9 +8549,15 @@ async function boot() {
   });
 
   // Comprehensive video playback + companion 1080p trailer audio sync listeners
-  for (const evName of ["play", "playing", "pause", "waiting", "seeking", "seeked", "ended", "error", "loadeddata"]) {
+  for (const evName of ["play", "playing", "pause", "waiting", "stalled", "seeking", "seeked", "ended", "error", "loadeddata"]) {
     videoEl.addEventListener(evName, () => {
       updatePlayPauseUI();
+
+      if (evName === "waiting" || evName === "stalled") {
+        armPlaybackStallWatchdog();
+      } else if (evName === "playing" || evName === "pause" || evName === "ended" || evName === "seeking" || evName === "error") {
+        clearPlaybackStallWatchdog();
+      }
 
       // Keep companion M4A audio in frame-accurate lockstep during 1080p trailer streams
       if (state.companionAudioActive && trailerAudioEl) {
@@ -8430,6 +8624,11 @@ async function boot() {
     });
   }
   videoEl.addEventListener("timeupdate", () => {
+    const curNow = videoEl.currentTime || 0;
+    if (Math.abs(curNow - playbackLastAdvancingTime) > 0.15) {
+      playbackLastAdvancingTime = curNow;
+      clearPlaybackStallWatchdog();
+    }
     if (state.companionAudioActive && trailerAudioEl && !videoEl.paused && !trailerAudioEl.paused) {
       if (Math.abs((videoEl.currentTime || 0) - (trailerAudioEl.currentTime || 0)) > 0.18) {
         trailerAudioEl.currentTime = videoEl.currentTime || 0;
@@ -8822,20 +9021,37 @@ async function boot() {
     }
   });
 
-  document.getElementById("swCinemaAmbilight").addEventListener("click", (e) => {
-    const sw = e.currentTarget;
-    const on = sw.classList.toggle("on");
-    sw.setAttribute("aria-checked", String(on));
-    if (state.config) {
-      state.config.ui.cinemaAmbilight = on;
-      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
-    }
-    if (!on) {
-      clearAmbilightCanvases();
-    } else {
-      sampleAmbilightFrame(true);
-    }
-  });
+  const segAmbi = document.getElementById("segCinemaAmbilight");
+  if (segAmbi) {
+    segAmbi.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ambi-mode]");
+      if (!btn) return;
+      const mode = btn.dataset.ambiMode;
+      if (mode !== "off" && mode !== "basic" && mode !== "heavy") return;
+      for (const b of segAmbi.querySelectorAll("[data-ambi-mode]")) {
+        const active = b.dataset.ambiMode === mode;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-checked", String(active));
+      }
+      if (state.config) {
+        state.config.ui.cinemaAmbilightMode = mode;
+        state.config.ui.cinemaAmbilight = mode !== "off";
+        invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+      }
+      if (mode === "off") {
+        clearAmbilightCanvases();
+      } else {
+        if (mode === "basic") {
+          ambilightCrop = { top: 0, bottom: 0, left: 0, right: 0 };
+          ambilightPendingCrop = { top: 0, bottom: 0, left: 0, right: 0 };
+          ambilightPendingCount = 0;
+          setVideoAmbilightClip("");
+        }
+        ambilightMaskKey = "";
+        sampleAmbilightFrame(true);
+      }
+    });
+  }
 
   document.getElementById("swSkipIntroUpNext").addEventListener("click", (e) => {
     const sw = e.currentTarget;

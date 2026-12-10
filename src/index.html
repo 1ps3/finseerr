@@ -894,9 +894,13 @@
                 <div class="fs-pref-row">
                   <div>
                     <div class="ui-row-title">Theater Ambilight</div>
-                    <div class="ui-subtag">Live multi-directional ambient color wash around the movie frame</div>
+                    <div class="ui-subtag">Basic: glow around the frame · Heavy: clips baked-in black bars (more CPU)</div>
                   </div>
-                  <button type="button" class="ui-switch on" id="swCinemaAmbilight" role="switch" aria-checked="true" aria-label="Theater Ambilight"></button>
+                  <div class="ui-seg-group" id="segCinemaAmbilight" role="radiogroup" aria-label="Theater Ambilight Mode">
+                    <button type="button" class="ui-seg-btn" data-ambi-mode="off">Off</button>
+                    <button type="button" class="ui-seg-btn active" data-ambi-mode="basic">Basic</button>
+                    <button type="button" class="ui-seg-btn" data-ambi-mode="heavy">Heavy</button>
+                  </div>
                 </div>
 
                 <div class="fs-pref-row">
