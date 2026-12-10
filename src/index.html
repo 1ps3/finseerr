@@ -45,6 +45,7 @@
               <rect x="7.5" y="7.5" width="5" height="3.8" rx="0.8" fill="currentColor" stroke="none" />
             </svg>
           </button>
+          <span class="fs-win-sep mac-hide" aria-hidden="true"></span>
           <button type="button" class="ui-win-btn mac-hide" id="btnMin" title="Minimize" aria-label="Minimize">
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
               <line x1="3" y1="8.5" x2="13" y2="8.5" />
@@ -71,14 +72,58 @@
           <div>
             <div class="hi-eyebrow fs-sidebar-eyebrow">Settings</div>
             <div class="fs-sidebar-list">
-              <button type="button" class="hi-nav-item active" data-settings-sec="secSetJellyfin">Jellyfin Server</button>
-              <button type="button" class="hi-nav-item" data-settings-sec="secSetSeerr">Seerr Server</button>
+              <button type="button" class="hi-nav-item active" data-settings-sec="secSetJellyfin">Jellyfin Servers</button>
+              <button type="button" class="hi-nav-item" data-settings-sec="secSetSeerr">Seerr Servers</button>
               <button type="button" class="hi-nav-item" data-settings-sec="secSetCinema">Cinema Experience</button>
               <button type="button" class="hi-nav-item" data-settings-sec="secSetPlayback">Playback &amp; Subtitles</button>
               <button type="button" class="hi-nav-item" data-settings-sec="secSetAppearance">Appearance &amp; Updates</button>
+              <button type="button" class="hi-nav-item" data-settings-sec="secSetShortcuts">Keyboard Shortcuts</button>
             </div>
           </div>
         </div>
+      </aside>
+
+      <!-- Left Floating Inspector Rail (Active Focus + Continue Watching + Ticket Stub + Requests) -->
+      <aside class="hi-inspector hi-scroll" id="inspectorDock" aria-label="Quick Inspector and Queue">
+        <section class="fs-inspector-card fs-inspector-focus" id="dockInspectorSection">
+          <div class="fs-inspector-head">
+            <span class="hi-eyebrow">Active Focus</span>
+            <span class="fs-badge" id="inspectorStatusTag">Select item</span>
+          </div>
+          <div id="inspectorBody">
+            <div class="fs-empty-hint" style="padding: 10px 0;">Select any movie, series, or request to inspect, watch, or request it here.</div>
+          </div>
+        </section>
+
+        <section class="fs-inspector-card">
+          <div class="fs-inspector-head">
+            <span class="hi-eyebrow">Continue Watching</span>
+            <span class="ui-readout fs-side-count" id="dockContinueCount">0</span>
+          </div>
+          <div id="dockContinueList" class="fs-dock-list">
+            <div class="fs-empty-hint" style="padding: 6px 0;">Nothing in progress yet.</div>
+          </div>
+        </section>
+
+        <section class="fs-inspector-card" id="dockStubsSection">
+          <div class="fs-inspector-head">
+            <span class="hi-eyebrow">Recent Ticket Stub</span>
+            <button type="button" class="fs-dock-link-btn" id="btnDockAllStubs">All (0)</button>
+          </div>
+          <div id="dockRecentStubHost">
+            <div class="fs-empty-hint" style="padding: 6px 0;">Finish a movie to mint your first stub.</div>
+          </div>
+        </section>
+
+        <section class="fs-inspector-card">
+          <div class="fs-inspector-head">
+            <span class="hi-eyebrow">Recent Requests</span>
+            <span class="ui-readout fs-side-count" id="dockRequestsCount">0</span>
+          </div>
+          <div id="dockRequestsList" class="fs-dock-list">
+            <div class="fs-empty-hint" style="padding: 6px 0;">No Seerr requests loaded.</div>
+          </div>
+        </section>
       </aside>
 
       <!-- Solid Rounded 13px Canvas Frame (border NEVER masked) + Inner .hi-canvas-scroll Fade Wrapper -->
@@ -94,10 +139,14 @@
               <div class="ui-subtag" id="libraryCountTag">Not connected</div>
             </div>
             <div class="fs-toolbar">
+              <select class="ui-select fs-lib-server-select" id="selLibraryServer" aria-label="Filter by Jellyfin server" hidden>
+                <option value="all">All Servers</option>
+              </select>
               <div class="ui-seg-group" id="libraryFilterSeg" data-pill-key="library-filter">
                 <button type="button" class="ui-seg-btn active" data-filter="all">All</button>
                 <button type="button" class="ui-seg-btn" data-filter="movie">Movies</button>
                 <button type="button" class="ui-seg-btn" data-filter="tv">Series</button>
+                <button type="button" class="ui-seg-btn" data-filter="collection">Collections</button>
               </div>
               <div class="fs-popover-anchor">
                 <button type="button" class="ui-btn fs-filter-btn" id="btnLibraryFilters" aria-expanded="false">
@@ -120,6 +169,14 @@
                   <svg class="ph-ico" width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg>
                 </button>
               </div>
+            </div>
+          </div>
+
+          <div class="fs-collection-banner" id="collectionBanner" hidden>
+            <button type="button" class="ui-btn ui-btn--sm" id="btnBackToCollections">← Collections</button>
+            <div class="fs-collection-banner-info">
+              <span class="fs-collection-banner-title" id="collectionBannerTitle">Collection</span>
+              <span class="ui-subtag" id="collectionBannerCount"></span>
             </div>
           </div>
 
@@ -350,11 +407,11 @@
              ================================================================= -->
         <div class="fs-player-pane" data-pane="player" hidden>
           <div class="fs-ambilight-outer-wrap" aria-hidden="true">
-            <canvas class="fs-ambilight-outer-canvas" id="ambilightOuterCanvas" width="32" height="18"></canvas>
+            <canvas class="fs-ambilight-outer-canvas" id="ambilightOuterCanvas" width="96" height="54"></canvas>
           </div>
           <section class="ui-card" id="playerCard">
             <div class="fs-player-stage is-paused is-controls-visible" id="playerStage" tabindex="0">
-              <canvas class="fs-ambilight-stage-canvas" id="ambilightStageCanvas" width="32" height="18" aria-hidden="true"></canvas>
+              <canvas class="fs-ambilight-stage-canvas" id="ambilightStageCanvas" width="96" height="54" aria-hidden="true"></canvas>
               <div class="fs-ambilight-stage-vignette" aria-hidden="true"></div>
               <video id="videoEl" playsinline preload="auto"></video>
               <audio id="trailerAudioEl" preload="auto"></audio>
@@ -671,66 +728,105 @@
               <div class="ui-subtag" style="margin-top: 4px;">Connect Jellyfin &amp; Seerr, customize movie-night screening toggles, and tune subtitles &amp; themes.</div>
             </div>
 
-            <!-- Group 1: Jellyfin Server -->
+            <!-- Group 1: Jellyfin Servers -->
             <div class="fs-well-section" id="secSetJellyfin">
-              <div class="hi-eyebrow">Jellyfin Server</div>
+              <div class="hi-eyebrow">Jellyfin Servers</div>
               <form class="hi-well fs-well-form" autocomplete="off" onsubmit="return false">
-                <div class="fs-form-grid">
-                  <div class="fs-field">
-                    <label class="ui-field-label" for="inpJellyfinUrl">Server URL</label>
-                    <input type="url" class="ui-input" id="inpJellyfinUrl" placeholder="http://192.168.1.50:8096" />
+                <div class="fs-server-picker-bar" id="jellyfinPickerBar">
+                  <div class="fs-field fs-server-select-wrap">
+                    <label class="ui-field-label" for="selJellyfinServer">Saved Sign-Ins</label>
+                    <select class="ui-select" id="selJellyfinServer" aria-label="Select Jellyfin sign-in"></select>
                   </div>
-                  <div class="fs-field">
-                    <label class="ui-field-label" for="inpJellyfinUser">Username</label>
-                    <input type="text" class="ui-input" id="inpJellyfinUser" autocomplete="username" placeholder="your-username" />
-                  </div>
-                  <div class="fs-field">
-                    <label class="ui-field-label" for="inpJellyfinPass">Password (for Sign In)</label>
-                    <input type="password" class="ui-input" id="inpJellyfinPass" autocomplete="current-password" placeholder="••••••••" />
-                  </div>
-                  <div class="fs-field">
-                    <label class="ui-field-label" for="inpJellyfinToken">Access Token (Auto-filled)</label>
-                    <input type="password" class="ui-input" id="inpJellyfinToken" autocomplete="off" placeholder="Optional API key or token" />
+                  <div class="fs-server-bar-btns">
+                    <button type="button" class="ui-btn ui-btn--row" id="btnToggleJellyfinForm" aria-expanded="true">Hide Form ▴</button>
+                    <button type="button" class="ui-btn ui-btn--row" id="btnRemoveJellyfinServer">Remove</button>
                   </div>
                 </div>
-                <div class="fs-well-actions-bar">
-                  <span class="ui-subtag" id="jellyfinStatusDesc">Not signed in</span>
-                  <div class="ui-settings-row-actions">
-                    <button type="button" class="ui-btn ui-btn--row" id="btnTestJellyfin">Test</button>
-                    <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInJellyfin">Sign In</button>
+                <div id="jellyfinFormBody">
+                  <div class="fs-form-grid">
+                    <div class="fs-field">
+                      <label class="ui-field-label" for="inpJellyfinName">Server Name (Optional)</label>
+                      <input type="text" class="ui-input" id="inpJellyfinName" placeholder="e.g. Home NAS (auto-filled on sign in)" />
+                    </div>
+                    <div class="fs-field">
+                      <label class="ui-field-label" for="inpJellyfinUrl">Server URL</label>
+                      <input type="url" class="ui-input" id="inpJellyfinUrl" placeholder="http://192.168.1.50:8096" />
+                    </div>
+                    <div class="fs-field">
+                      <label class="ui-field-label" for="inpJellyfinUser">Username</label>
+                      <input type="text" class="ui-input" id="inpJellyfinUser" autocomplete="username" placeholder="your-username" />
+                    </div>
+                    <div class="fs-field">
+                      <label class="ui-field-label" for="inpJellyfinPass">Password (for Sign In)</label>
+                      <input type="password" class="ui-input" id="inpJellyfinPass" autocomplete="current-password" placeholder="••••••••" />
+                    </div>
+                    <div class="fs-field fs-field-span-2">
+                      <label class="ui-field-label" for="inpJellyfinToken">Access Token (Auto-filled)</label>
+                      <input type="password" class="ui-input" id="inpJellyfinToken" autocomplete="off" placeholder="Optional API key or token" />
+                    </div>
+                  </div>
+                  <div class="fs-server-enabled-row">
+                    <label class="fs-inline-check" for="chkJellyfinEnabled">
+                      <input type="checkbox" id="chkJellyfinEnabled" checked />
+                      <span>Enabled in Library, Search &amp; Discover</span>
+                    </label>
+                  </div>
+                  <div class="fs-well-actions-bar">
+                    <span class="ui-subtag" id="jellyfinStatusDesc">Not signed in</span>
+                    <div class="ui-settings-row-actions">
+                      <button type="button" class="ui-btn ui-btn--row" id="btnTestJellyfin">Test</button>
+                      <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInJellyfin">Sign In</button>
+                      <button type="button" class="ui-btn ui-btn--row" id="btnSaveJellyfinServer">Save</button>
+                    </div>
                   </div>
                 </div>
               </form>
             </div>
 
-            <!-- Group 2: Seerr / Jellyseerr Server -->
+            <!-- Group 2: Seerr / Jellyseerr Servers -->
             <div class="fs-well-section" id="secSetSeerr">
-              <div class="hi-eyebrow">Seerr / Jellyseerr Server</div>
+              <div class="hi-eyebrow">Seerr / Jellyseerr Servers</div>
               <form class="hi-well fs-well-form" autocomplete="off" onsubmit="return false">
-                <div class="fs-form-grid">
-                  <div class="fs-field">
-                    <label class="ui-field-label" for="inpSeerrUrl">Seerr URL</label>
-                    <input type="url" class="ui-input" id="inpSeerrUrl" placeholder="http://192.168.1.50:5055" />
+                <div class="fs-server-picker-bar" id="seerrPickerBar">
+                  <div class="fs-field fs-server-select-wrap">
+                    <label class="ui-field-label" for="selSeerrServer">Saved Sign-Ins</label>
+                    <select class="ui-select" id="selSeerrServer" aria-label="Select Seerr sign-in"></select>
                   </div>
-                  <div class="fs-field">
-                    <label class="ui-field-label" for="inpSeerrUser">Jellyfin Username or Email</label>
-                    <input type="text" class="ui-input" id="inpSeerrUser" autocomplete="username" placeholder="Same as Jellyfin username" />
-                  </div>
-                  <div class="fs-field">
-                    <label class="ui-field-label" for="inpSeerrPass">Password (for Sign In)</label>
-                    <input type="password" class="ui-input" id="inpSeerrPass" autocomplete="current-password" placeholder="••••••••" />
-                  </div>
-                  <div class="fs-field">
-                    <label class="ui-field-label" for="inpSeerrKey">Admin API Key (Optional)</label>
-                    <input type="password" class="ui-input" id="inpSeerrKey" autocomplete="off" placeholder="Optional if signed in" />
+                  <div class="fs-server-bar-btns">
+                    <button type="button" class="ui-btn ui-btn--row" id="btnToggleSeerrForm" aria-expanded="true">Hide Form ▴</button>
+                    <button type="button" class="ui-btn ui-btn--row" id="btnRemoveSeerrServer">Remove</button>
                   </div>
                 </div>
-                <div class="fs-well-actions-bar">
-                  <span class="ui-subtag" id="seerrStatusDesc">Not signed in</span>
-                  <div class="ui-settings-row-actions">
-                    <button type="button" class="ui-btn ui-btn--row" id="btnTestSeerr">Test</button>
-                    <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInSeerr">Sign In</button>
-                    <button type="button" class="ui-btn ui-btn--row" id="btnSaveServers">Save</button>
+                <div id="seerrFormBody">
+                  <div class="fs-form-grid">
+                    <div class="fs-field">
+                      <label class="ui-field-label" for="inpSeerrName">Server Name (Optional)</label>
+                      <input type="text" class="ui-input" id="inpSeerrName" placeholder="e.g. Home Seerr" />
+                    </div>
+                    <div class="fs-field">
+                      <label class="ui-field-label" for="inpSeerrUrl">Seerr URL</label>
+                      <input type="url" class="ui-input" id="inpSeerrUrl" placeholder="http://192.168.1.50:5055" />
+                    </div>
+                    <div class="fs-field">
+                      <label class="ui-field-label" for="inpSeerrUser">Jellyfin Username or Email</label>
+                      <input type="text" class="ui-input" id="inpSeerrUser" autocomplete="username" placeholder="Same as Jellyfin username" />
+                    </div>
+                    <div class="fs-field">
+                      <label class="ui-field-label" for="inpSeerrPass">Password (for Sign In)</label>
+                      <input type="password" class="ui-input" id="inpSeerrPass" autocomplete="current-password" placeholder="••••••••" />
+                    </div>
+                    <div class="fs-field fs-field-span-2">
+                      <label class="ui-field-label" for="inpSeerrKey">Admin API Key (Optional)</label>
+                      <input type="password" class="ui-input" id="inpSeerrKey" autocomplete="off" placeholder="Optional if signed in" />
+                    </div>
+                  </div>
+                  <div class="fs-well-actions-bar">
+                    <span class="ui-subtag" id="seerrStatusDesc">Not signed in</span>
+                    <div class="ui-settings-row-actions">
+                      <button type="button" class="ui-btn ui-btn--row" id="btnTestSeerr">Test</button>
+                      <button type="button" class="ui-btn ui-btn--row is-accent" id="btnSignInSeerr">Sign In</button>
+                      <button type="button" class="ui-btn ui-btn--row" id="btnSaveServers">Save</button>
+                    </div>
                   </div>
                 </div>
               </form>
@@ -913,6 +1009,14 @@
 
                 <div class="fs-pref-row">
                   <div>
+                    <div class="ui-row-title">Subtitle Background Box</div>
+                    <div class="ui-subtag">Show a dark backdrop box behind captions (turn off for clean outlined text)</div>
+                  </div>
+                  <button type="button" class="ui-switch on" id="swSubtitleBgBox" role="switch" aria-checked="true" aria-label="Subtitle Background Box"></button>
+                </div>
+
+                <div class="fs-pref-row">
+                  <div>
                     <div class="ui-row-title">MPV Executable Path</div>
                     <div class="ui-subtag">Used for one-click external MPV Direct Play</div>
                   </div>
@@ -949,53 +1053,100 @@
                 </div>
               </div>
             </div>
+
+            <!-- Group 6: Keyboard Shortcuts -->
+            <div class="fs-well-section" id="secSetShortcuts">
+              <div class="hi-eyebrow">Keyboard Shortcuts</div>
+              <div class="hi-well fs-shortcuts-well">
+                <div class="fs-shortcut-row">
+                  <div>
+                    <div class="ui-row-title">Global Command Palette</div>
+                    <div class="ui-subtag">Search all Jellyfin servers &amp; Seerr, jump views, or spin Movie Roulette</div>
+                  </div>
+                  <div class="fs-kbd-group"><kbd class="fs-kbd">Ctrl</kbd><kbd class="fs-kbd">K</kbd></div>
+                </div>
+                <div class="fs-shortcut-row">
+                  <div>
+                    <div class="ui-row-title">Play / Pause</div>
+                    <div class="ui-subtag">Toggle playback while in the Player</div>
+                  </div>
+                  <div class="fs-kbd-group"><kbd class="fs-kbd">Space</kbd></div>
+                </div>
+                <div class="fs-shortcut-row">
+                  <div>
+                    <div class="ui-row-title">Seek Backward / Forward</div>
+                    <div class="ui-subtag">Jump 10 seconds back or ahead</div>
+                  </div>
+                  <div class="fs-kbd-group"><kbd class="fs-kbd">←</kbd><kbd class="fs-kbd">→</kbd></div>
+                </div>
+                <div class="fs-shortcut-row">
+                  <div>
+                    <div class="ui-row-title">Volume Up / Down</div>
+                    <div class="ui-subtag">Adjust player volume in 5% steps</div>
+                  </div>
+                  <div class="fs-kbd-group"><kbd class="fs-kbd">↑</kbd><kbd class="fs-kbd">↓</kbd></div>
+                </div>
+                <div class="fs-shortcut-row">
+                  <div>
+                    <div class="ui-row-title">Fullscreen &amp; Mute</div>
+                    <div class="ui-subtag">Toggle fullscreen video or mute audio</div>
+                  </div>
+                  <div class="fs-kbd-group"><kbd class="fs-kbd">F</kbd><kbd class="fs-kbd">M</kbd></div>
+                </div>
+                <div class="fs-shortcut-row">
+                  <div>
+                    <div class="ui-row-title">Toggle Subtitles</div>
+                    <div class="ui-subtag">Quickly turn closed captions on or off</div>
+                  </div>
+                  <div class="fs-kbd-group"><kbd class="fs-kbd">C</kbd></div>
+                </div>
+                <div class="fs-shortcut-row">
+                  <div>
+                    <div class="ui-row-title">Dismiss Modal / Exit Fullscreen</div>
+                    <div class="ui-subtag">Close command palette, server picker, or fullscreen</div>
+                  </div>
+                  <div class="fs-kbd-group"><kbd class="fs-kbd">Esc</kbd></div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
         </div>
       </main>
+    </div>
+  </div>
 
-      <!-- Right Soft Inspector Column (Earned Glow Active Focus Card + Quiet Queue Cards) -->
-      <aside class="hi-inspector hi-scroll" id="inspectorDock" aria-label="Quick Inspector and Queue">
-        <section class="ui-card glow-cyan fs-inspector-card" id="dockInspectorSection">
-          <div class="fs-inspector-head">
-            <span class="hi-eyebrow">Active Focus</span>
-            <span class="fs-badge" id="inspectorStatusTag">Select item</span>
-          </div>
-          <div id="inspectorBody">
-            <div class="fs-empty-hint" style="padding: 10px 0;">Select any movie, series, or request to inspect, watch, or request it here.</div>
-          </div>
-        </section>
+  <!-- Choose Jellyfin Server Modal (shown when a title is available on 2+ servers) -->
+  <div class="fs-modal-backdrop" id="serverPickerModal" hidden role="dialog" aria-modal="true" aria-labelledby="serverPickerTitle">
+    <div class="fs-modal-card fs-server-picker-modal">
+      <div class="fs-modal-head">
+        <div>
+          <div class="hi-eyebrow">Multiple Servers</div>
+          <h2 class="fs-modal-title" id="serverPickerTitle">Choose Server</h2>
+          <div class="ui-subtag" id="serverPickerSub">Select which Jellyfin server to play from</div>
+        </div>
+        <button type="button" class="ui-btn ui-btn--row" id="btnCloseServerPicker" aria-label="Close">Cancel</button>
+      </div>
+      <div class="fs-server-picker-list" id="serverPickerList"></div>
+    </div>
+  </div>
 
-        <section class="ui-card fs-inspector-card">
-          <div class="fs-inspector-head">
-            <span class="hi-eyebrow">Continue Watching</span>
-            <span class="ui-readout fs-side-count" id="dockContinueCount">0</span>
-          </div>
-          <div id="dockContinueList" class="fs-dock-list">
-            <div class="fs-empty-hint" style="padding: 6px 0;">Nothing in progress yet.</div>
-          </div>
-        </section>
-
-        <section class="ui-card fs-inspector-card" id="dockStubsSection">
-          <div class="fs-inspector-head">
-            <span class="hi-eyebrow">Recent Ticket Stub</span>
-            <button type="button" class="fs-dock-link-btn" id="btnDockAllStubs">All (0)</button>
-          </div>
-          <div id="dockRecentStubHost">
-            <div class="fs-empty-hint" style="padding: 6px 0;">Finish a movie to mint your first stub.</div>
-          </div>
-        </section>
-
-        <section class="ui-card fs-inspector-card">
-          <div class="fs-inspector-head">
-            <span class="hi-eyebrow">Recent Requests</span>
-            <span class="ui-readout fs-side-count" id="dockRequestsCount">0</span>
-          </div>
-          <div id="dockRequestsList" class="fs-dock-list">
-            <div class="fs-empty-hint" style="padding: 6px 0;">No Seerr requests loaded.</div>
-          </div>
-        </section>
-      </aside>
+  <!-- Global Command Palette (Ctrl+K) -->
+  <div class="fs-modal-backdrop fs-cmdk-backdrop" id="cmdPaletteModal" hidden role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="fs-cmdk-card">
+      <div class="fs-cmdk-input-wrap">
+        <svg class="fs-cmdk-ico ph-ico" width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+          <path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/>
+        </svg>
+        <input type="text" class="fs-cmdk-input" id="cmdPaletteInput" placeholder="Search all Jellyfin servers, Seerr, or jump to a command…" autocomplete="off" spellcheck="false" />
+        <kbd class="fs-kbd">Esc</kbd>
+      </div>
+      <div class="fs-cmdk-list hi-scroll" id="cmdPaletteList" role="listbox"></div>
+      <div class="fs-cmdk-foot">
+        <span><kbd class="fs-kbd">↑</kbd> <kbd class="fs-kbd">↓</kbd> Navigate</span>
+        <span><kbd class="fs-kbd">Enter</kbd> Open / Run</span>
+        <span><kbd class="fs-kbd">Ctrl</kbd>+<kbd class="fs-kbd">Enter</kbd> Play directly</span>
+      </div>
     </div>
   </div>
 

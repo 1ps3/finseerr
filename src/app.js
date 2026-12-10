@@ -55,7 +55,7 @@ const LIB_PAGE_SIZE = 24;
 const REQ_PAGE_SIZE = 15;
 
 const QUALITY_TIERS = [
-  { id: "auto", label: "Auto (Direct / 20 Mbps)", badge: "Auto", bps: 20_000_000, forceTranscode: false },
+  { id: "auto", label: "Auto (Direct / Max Bitrate)", badge: "Auto", bps: null, forceTranscode: false },
   { id: "20m", label: "1080p High (20 Mbps)", badge: "1080p", bps: 20_000_000, forceTranscode: true },
   { id: "10m", label: "1080p (10 Mbps)", badge: "1080p", bps: 10_000_000, forceTranscode: true },
   { id: "4m", label: "720p (4 Mbps)", badge: "720p", bps: 4_000_000, forceTranscode: true },
@@ -230,6 +230,13 @@ const state = {
 
   continueWatching: [],
   tmdbMap: {},
+  tmdbSources: {},
+  serverStatuses: [],
+  libraryServerFilter: "all",
+  settingsServers: [],
+  selectedSettingsServerId: null,
+  settingsSeerrServers: [],
+  selectedSettingsSeerrId: null,
   selectedItem: null,
   detailToken: 0,
 
@@ -399,15 +406,271 @@ function parseWebVtt(vttText) {
   return cues;
 }
 
+function splitQualifiedId(rawId, explicitServerId = null) {
+  const exp = explicitServerId && String(explicitServerId).trim() ? String(explicitServerId).trim() : null;
+  if (!rawId || typeof rawId !== "string") return { serverId: exp, rawItemId: rawId || "" };
+  const idx = rawId.indexOf("::");
+  if (idx !== -1) {
+    const prefix = rawId.slice(0, idx).trim();
+    const rest = rawId.slice(idx + 2);
+    return { serverId: exp || prefix || null, rawItemId: rest };
+  }
+  return { serverId: exp, rawItemId: rawId };
+}
+
+function getEnabledJellyfinServers(cfg = state.config) {
+  const list = cfg?.servers?.jellyfinServers || [];
+  return list.filter((s) => s && s.enabled !== false && s.url && s.token && s.userId);
+}
+
+function getServerDisplayName(srv) {
+  if (!srv) return "Jellyfin Server";
+  if (srv.name && srv.name.trim()) return srv.name.trim();
+  if (srv.url && srv.url.trim()) {
+    return srv.url.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  }
+  return "New Server";
+}
+
 function resolveJellyfinId(item) {
   if (!item) return null;
-  if (item.source === "jellyfin" && item.id) return item.id;
+  if (item.source === "jellyfin" && item.id) {
+    return item.serverId && !String(item.id).includes("::")
+      ? `${item.serverId}::${item.id}`
+      : item.id;
+  }
   if (item.jellyfinMediaId) return item.jellyfinMediaId;
   if (item.tmdbId) {
     const key = `${item.mediaType || "movie"}:${item.tmdbId}`;
     if (state.tmdbMap[key]) return state.tmdbMap[key];
   }
   return null;
+}
+
+function resolveJellyfinSources(item) {
+  if (!item) return [];
+  const byServer = new Map();
+  const addSrc = (src) => {
+    if (!src || !src.serverId || !src.itemId) return;
+    const prev = byServer.get(src.serverId);
+    if (!prev || (src.playbackPositionTicks || 0) > (prev.playbackPositionTicks || 0)) {
+      byServer.set(src.serverId, {
+        serverId: src.serverId,
+        serverName: src.serverName || src.serverId,
+        itemId: src.itemId,
+        playbackPositionTicks: src.playbackPositionTicks || 0,
+        playedPercentage: src.playedPercentage || 0,
+      });
+    }
+  };
+
+  if (Array.isArray(item.sources)) {
+    for (const s of item.sources) addSrc(s);
+  }
+
+  const mtype = item.mediaType === "tv" ? "tv" : "movie";
+  if (item.tmdbId) {
+    const tmdbList = state.tmdbSources?.[`${mtype}:${item.tmdbId}`];
+    if (Array.isArray(tmdbList)) {
+      for (const s of tmdbList) addSrc(s);
+    }
+  }
+
+  const rawId = item.id || item.jellyfinMediaId;
+  if (rawId) {
+    const { serverId, rawItemId } = splitQualifiedId(rawId, item.serverId);
+    const known = state.library.find(
+      (x) => x.id === rawItemId || (item.tmdbId && x.tmdbId === item.tmdbId && x.mediaType === mtype)
+    );
+    if (known && Array.isArray(known.sources)) {
+      for (const s of known.sources) addSrc(s);
+    }
+    if (byServer.size === 0 && serverId && rawItemId) {
+      const srv = (state.config?.servers?.jellyfinServers || []).find((s) => s.id === serverId);
+      addSrc({
+        serverId,
+        serverName: item.serverName || getServerDisplayName(srv),
+        itemId: rawItemId,
+        playbackPositionTicks: item.playbackPositionTicks || 0,
+        playedPercentage: item.playedPercentage || 0,
+      });
+    }
+  }
+
+  return Array.from(byServer.values());
+}
+
+function promptChooseServer(title, sources) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("serverPickerModal");
+    const titleEl = document.getElementById("serverPickerTitle");
+    const subEl = document.getElementById("serverPickerSub");
+    const listEl = document.getElementById("serverPickerList");
+    const closeBtn = document.getElementById("btnCloseServerPicker");
+    if (!modal || !listEl || !Array.isArray(sources) || sources.length === 0) {
+      resolve(sources?.[0] || null);
+      return;
+    }
+
+    titleEl.textContent = title ? `Play "${title}"` : "Choose Server";
+    subEl.textContent = `Available on ${sources.length} Jellyfin servers — pick where to stream from`;
+    listEl.innerHTML = "";
+
+    let done = false;
+    const finish = (choice) => {
+      if (done) return;
+      done = true;
+      modal.hidden = true;
+      document.removeEventListener("keydown", onKey);
+      modal.removeEventListener("click", onBackdrop);
+      closeBtn?.removeEventListener("click", onCancel);
+      resolve(choice);
+    };
+    const onCancel = () => finish(null);
+    const onBackdrop = (e) => {
+      if (e.target === modal) finish(null);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(null);
+      }
+    };
+
+    for (const src of sources) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fs-server-picker-option";
+      const resumeSec = (src.playbackPositionTicks || 0) / 10_000_000;
+      const pct = Math.round(src.playedPercentage || 0);
+      const meta =
+        resumeSec > 15
+          ? `Resume at ${fmtTime(resumeSec)}${pct > 0 ? ` (${pct}%)` : ""}`
+          : "Start from beginning";
+      btn.innerHTML = `
+        <div class="fs-server-picker-opt-main">
+          <div class="fs-server-picker-opt-name">${esc(src.serverName || src.serverId)}</div>
+          <div class="fs-server-picker-opt-meta">${esc(meta)}</div>
+          <div class="fs-server-picker-spec is-loading" data-spec-server="${esc(src.serverId)}">Checking stream quality…</div>
+        </div>
+        <span class="fs-server-picker-opt-action">Play ▶</span>
+      `;
+      btn.addEventListener("click", () => finish(src));
+      listEl.appendChild(btn);
+    }
+
+    // Fetch resolution, HDR, bitrate & audio specs across candidate servers in parallel
+    invoke("jellyfin_source_specs", {
+      sources: sources.map((s) => ({ serverId: s.serverId, itemId: s.itemId })),
+    })
+      .then((specs) => {
+        if (done || !Array.isArray(specs)) return;
+        const bySrv = new Map(specs.map((sp) => [sp.serverId, sp]));
+        listEl.querySelectorAll("[data-spec-server]").forEach((el) => {
+          const sp = bySrv.get(el.dataset.specServer);
+          el.classList.remove("is-loading");
+          if (sp && sp.summary) {
+            el.textContent = sp.summary;
+          } else {
+            el.hidden = true;
+          }
+        });
+      })
+      .catch(() => {
+        if (done) return;
+        listEl.querySelectorAll("[data-spec-server]").forEach((el) => {
+          el.hidden = true;
+        });
+      });
+
+    closeBtn?.addEventListener("click", onCancel);
+    modal.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKey);
+    modal.hidden = false;
+  });
+}
+
+function getConfiguredSeerrServers(cfg = state.config) {
+  const list = cfg?.servers?.seerrServers || [];
+  return list.filter((s) => s && s.url && (s.cookie || s.apiKey));
+}
+
+function promptChooseSeerrServer(title, is4k, servers) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("serverPickerModal");
+    const titleEl = document.getElementById("serverPickerTitle");
+    const subEl = document.getElementById("serverPickerSub");
+    const listEl = document.getElementById("serverPickerList");
+    const closeBtn = document.getElementById("btnCloseServerPicker");
+    if (!modal || !listEl || !Array.isArray(servers) || servers.length === 0) {
+      resolve(servers?.[0] || null);
+      return;
+    }
+
+    const qLabel = is4k ? "4K" : "HD";
+    titleEl.textContent = title ? `Request ${qLabel}: "${title}"` : `Request ${qLabel}`;
+    subEl.textContent = `Choose which Seerr server to send this request to`;
+    listEl.innerHTML = "";
+
+    let done = false;
+    const finish = (choice) => {
+      if (done) return;
+      done = true;
+      modal.hidden = true;
+      document.removeEventListener("keydown", onKey);
+      modal.removeEventListener("click", onBackdrop);
+      closeBtn?.removeEventListener("click", onCancel);
+      resolve(choice);
+    };
+    const onCancel = () => finish(null);
+    const onBackdrop = (e) => {
+      if (e.target === modal) finish(null);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(null);
+      }
+    };
+
+    for (const srv of servers) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fs-server-picker-option";
+      const meta = srv.user
+        ? `Signed in as ${srv.user} · ${srv.url.replace(/^https?:\/\//i, "")}`
+        : srv.url.replace(/^https?:\/\//i, "");
+      btn.innerHTML = `
+        <div class="fs-server-picker-opt-main">
+          <div class="fs-server-picker-opt-name">${esc(getServerDisplayName(srv))}</div>
+          <div class="fs-server-picker-opt-meta">${esc(meta)}</div>
+        </div>
+        <span class="fs-server-picker-opt-action">Request ${qLabel}</span>
+      `;
+      btn.addEventListener("click", () => finish(srv));
+      listEl.appendChild(btn);
+    }
+
+    closeBtn?.addEventListener("click", onCancel);
+    modal.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKey);
+    modal.hidden = false;
+  });
+}
+
+async function pickSeerrServerForRequest(title, is4k) {
+  const configured = getConfiguredSeerrServers();
+  if (configured.length >= 2) {
+    const picked = await promptChooseSeerrServer(title, is4k, configured);
+    if (!picked) return { cancelled: true };
+    return { cancelled: false, serverId: picked.id, serverName: getServerDisplayName(picked) };
+  }
+  const single = configured[0] || null;
+  return {
+    cancelled: false,
+    serverId: single?.id || null,
+    serverName: single ? getServerDisplayName(single) : "Seerr",
+  };
 }
 
 function statusLabel(mediaStatus, jfId) {
@@ -421,11 +684,16 @@ function statusLabel(mediaStatus, jfId) {
 function updateTopbarTelemetry() {
   const pill = document.getElementById("telemetryPill");
   const textEl = document.getElementById("telemetryText");
+  const totalEnabled = state.serverStatuses.length;
+  const onlineCount = state.serverStatuses.filter((s) => s.connected).length;
+  const jfLabel =
+    totalEnabled >= 2 ? `Jellyfin (${onlineCount}/${totalEnabled})` : "Jellyfin";
+
   let label = "Setup required";
   if (state.jellyfinConnected && state.seerrConnected) {
-    label = "Jellyfin + Seerr online";
+    label = `${jfLabel} + Seerr online`;
   } else if (state.jellyfinConnected) {
-    label = "Jellyfin online";
+    label = `${jfLabel} online`;
   } else if (state.seerrConnected) {
     label = "Seerr online";
   }
@@ -435,10 +703,12 @@ function updateTopbarTelemetry() {
     pill.textContent = label;
   }
   if (pill) {
-    pill.classList.toggle("is-online", state.jellyfinConnected && state.seerrConnected);
+    const allJfOk = totalEnabled < 2 || onlineCount === totalEnabled;
+    pill.classList.toggle("is-online", state.jellyfinConnected && state.seerrConnected && allJfOk);
     pill.classList.toggle(
       "is-partial",
-      (state.jellyfinConnected || state.seerrConnected) && !(state.jellyfinConnected && state.seerrConnected)
+      (state.jellyfinConnected || state.seerrConnected) &&
+        !(state.jellyfinConnected && state.seerrConnected && allJfOk)
     );
   }
 }
@@ -893,6 +1163,9 @@ async function setWindowMode(nextMode) {
       const activePane = document.querySelector(`[data-pane="${state.activeView}"]`);
       if (activePane) requestAnimationFrame(() => syncAllSlidingPills(true, activePane));
     }
+    ambilightLayoutKey = "";
+    ambilightMaskKey = "";
+    requestAnimationFrame(() => sampleAmbilightFrame(true));
   } catch (err) {
     showToast(`Mode switch failed: ${err}`, "danger");
   }
@@ -1028,6 +1301,7 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
 
   headerTitle.textContent = item.title || "Media Details";
   const initialJfId = resolveJellyfinId(item);
+  const { serverId: initialServerId } = splitQualifiedId(initialJfId, item.serverId);
   headerSubtag.textContent = initialJfId ? "Available in library · Loading details…" : "Loading details…";
   headerActions.innerHTML = "";
 
@@ -1046,12 +1320,14 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
   const mediaType = item.mediaType === "tv" ? "tv" : "movie";
 
   const [jfRes, seerrRes, epsRes] = await Promise.allSettled([
-    initialJfId ? invoke("jellyfin_item_detail", { itemId: initialJfId }) : Promise.resolve(null),
+    initialJfId
+      ? invoke("jellyfin_item_detail", { itemId: initialJfId, serverId: initialServerId })
+      : Promise.resolve(null),
     item.tmdbId && state.seerrConnected
       ? invoke("seerr_media_detail", { mediaType, tmdbId: item.tmdbId })
       : Promise.resolve(null),
     initialJfId && mediaType === "tv"
-      ? invoke("jellyfin_episodes", { seriesId: initialJfId })
+      ? invoke("jellyfin_episodes", { seriesId: initialJfId, serverId: initialServerId })
       : Promise.resolve(null),
   ]);
 
@@ -1075,6 +1351,24 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     initialJfId ||
     seerrDetail?.jellyfinMediaId ||
     (discoveredTmdb ? state.tmdbMap[`${mediaType}:${discoveredTmdb}`] : null);
+
+  const detailSources = resolveJellyfinSources({
+    id: finalJfId || item.id,
+    serverId: jfDetail?.item?.serverId || item.serverId || initialServerId,
+    serverName: jfDetail?.item?.serverName || item.serverName,
+    sources: [
+      ...(Array.isArray(item.sources) ? item.sources : []),
+      ...(Array.isArray(jfDetail?.item?.sources) ? jfDetail.item.sources : []),
+    ],
+    mediaType,
+    tmdbId: discoveredTmdb,
+    playbackPositionTicks: jfDetail?.item?.playbackPositionTicks || item.playbackPositionTicks || 0,
+    playedPercentage: jfDetail?.item?.playedPercentage || item.playedPercentage || 0,
+  });
+  let activeDetailSource =
+    detailSources.find((s) => s.serverId === (jfDetail?.item?.serverId || initialServerId)) ||
+    detailSources[0] ||
+    null;
 
   const title = seerrDetail?.title || jfDetail?.item?.title || item.title || "Untitled";
   const year =
@@ -1109,7 +1403,11 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
   const badge = statusLabel(mediaStatus, finalJfId);
   headerTitle.textContent = title;
   headerSubtag.textContent = finalJfId
-    ? "Available in Jellyfin"
+    ? detailSources.length >= 2
+      ? `Available on ${detailSources.length} Jellyfin servers`
+      : detailSources[0]?.serverName
+      ? `Available on ${detailSources[0].serverName}`
+      : "Available in Jellyfin"
     : badge
     ? `Seerr · ${badge.text}`
     : "Not requested";
@@ -1231,6 +1529,8 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
       overview,
       runtimeMinutes: runtimeMin,
       resumeSeconds: resumeSec,
+      sources: detailSources,
+      serverId: activeDetailSource?.serverId || initialServerId || undefined,
     };
 
     const btnPlay = document.createElement("button");
@@ -1265,7 +1565,18 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     btnMpv.textContent = "Open in MPV";
     btnMpv.addEventListener("click", async () => {
       try {
-        const info = await invoke("jellyfin_playback_info", { itemId: finalJfId });
+        let targetId = finalJfId;
+        let targetServerId = activeDetailSource?.serverId || initialServerId || null;
+        if (detailSources.length >= 2) {
+          const picked = await promptChooseServer(title, detailSources);
+          if (!picked) return;
+          targetId = picked.itemId;
+          targetServerId = picked.serverId;
+        }
+        const info = await invoke("jellyfin_playback_info", {
+          itemId: targetId,
+          serverId: targetServerId,
+        });
         await invoke("open_in_mpv", {
           streamUrl: info.directUrl,
           title: info.title,
@@ -1277,6 +1588,52 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
       }
     });
     ctaContainer.appendChild(btnMpv);
+
+    // Show available server pills on the Detail page when 2+ servers have this title
+    if (detailSources.length >= 2 && ctaContainer.parentElement) {
+      const srvRow = document.createElement("div");
+      srvRow.className = "fs-detail-servers-row";
+      const lbl = document.createElement("span");
+      lbl.className = "ui-subtag";
+      lbl.textContent = "Servers:";
+      srvRow.appendChild(lbl);
+      for (const src of detailSources) {
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = `fs-detail-server-pill${
+          activeDetailSource?.serverId === src.serverId ? " active" : ""
+        }`;
+        const sec = (src.playbackPositionTicks || 0) / 10_000_000;
+        pill.textContent = sec > 15 ? `${src.serverName} (${fmtTime(sec)})` : src.serverName;
+        pill.title = `Play from ${src.serverName}`;
+        pill.addEventListener("click", async () => {
+          activeDetailSource = src;
+          srvRow.querySelectorAll(".fs-detail-server-pill").forEach((p) => p.classList.remove("active"));
+          pill.classList.add("active");
+          if (mediaType === "tv") {
+            try {
+              const newEps = await invoke("jellyfin_episodes", {
+                seriesId: src.itemId,
+                serverId: src.serverId,
+              });
+              renderDetailEpisodes(newEps || []);
+              showToast(`Showing episodes from ${src.serverName}`, "ok");
+            } catch (err) {
+              showToast(String(err), "danger");
+            }
+          } else {
+            playJellyfinItem(src.itemId, {
+              ...basePlayHint,
+              serverId: src.serverId,
+              explicitServerId: true,
+              resumeSeconds: sec,
+            });
+          }
+        });
+        srvRow.appendChild(pill);
+      }
+      ctaContainer.insertAdjacentElement("afterend", srvRow);
+    }
   } else if (discoveredTmdb && state.seerrConnected) {
     const canRequest = !mediaStatus || mediaStatus === 1;
     const btnReq = document.createElement("button");
@@ -1285,7 +1642,9 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     btnReq.textContent = canRequest ? "Request HD" : badge?.text || "Requested";
     btnReq.disabled = !canRequest;
     if (canRequest) {
-      btnReq.addEventListener("click", () =>
+      btnReq.addEventListener("click", async () => {
+        const target = await pickSeerrServerForRequest(title, false);
+        if (target.cancelled) return;
         runButtonAction(
           btnReq,
           async () => {
@@ -1293,13 +1652,14 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
               mediaType,
               tmdbId: discoveredTmdb,
               is4k: false,
+              serverId: target.serverId,
             });
-            showToast(`Requested "${title}" on Seerr`, "ok");
+            showToast(`Requested "${title}" on ${target.serverName}`, "ok");
             loadRequests(true);
           },
           { pendingLabel: "REQUESTING…", okLabel: "REQUESTED ✓" }
-        )
-      );
+        );
+      });
     }
     ctaContainer.appendChild(btnReq);
 
@@ -1308,7 +1668,9 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
       btn4k.type = "button";
       btn4k.className = "ui-btn";
       btn4k.textContent = "Request 4K";
-      btn4k.addEventListener("click", () =>
+      btn4k.addEventListener("click", async () => {
+        const target = await pickSeerrServerForRequest(title, true);
+        if (target.cancelled) return;
         runButtonAction(
           btn4k,
           async () => {
@@ -1316,13 +1678,14 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
               mediaType,
               tmdbId: discoveredTmdb,
               is4k: true,
+              serverId: target.serverId,
             });
-            showToast(`Requested 4K "${title}" on Seerr`, "ok");
+            showToast(`Requested 4K "${title}" on ${target.serverName}`, "ok");
             loadRequests(true);
           },
           { pendingLabel: "REQUESTING…", okLabel: "REQUESTED ✓" }
-        )
-      );
+        );
+      });
       ctaContainer.appendChild(btn4k);
     }
   }
@@ -1418,14 +1781,21 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
   }
 
   // Render TV Seasons & Episodes picker if available in Jellyfin
-  if (episodes.length > 0) {
+  const renderDetailEpisodes = (epsArr) => {
     const epSec = body.querySelector('[data-role="episodes-section"]');
     const seasonTabs = body.querySelector('[data-role="season-tabs"]');
     const epList = body.querySelector('[data-role="episodes-list"]');
+    if (!epSec || !seasonTabs || !epList) return;
+    seasonTabs.innerHTML = "";
+    epList.innerHTML = "";
+    if (!epsArr || epsArr.length === 0) {
+      epSec.hidden = true;
+      return;
+    }
     epSec.hidden = false;
 
     const seasonsMap = new Map();
-    for (const ep of episodes) {
+    for (const ep of epsArr) {
       const sNum = ep.seasonNumber ?? 1;
       if (!seasonsMap.has(sNum)) seasonsMap.set(sNum, []);
       seasonsMap.get(sNum).push(ep);
@@ -1452,7 +1822,13 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
           </div>
           <span class="ui-pill">${esc(mins ? `${mins} · Play` : "Play")}</span>
         `;
-        row.addEventListener("click", () => playJellyfinItem(ep.id, { mediaType: "episode" }));
+        row.addEventListener("click", () =>
+          playJellyfinItem(ep.id, {
+            mediaType: "episode",
+            serverId: ep.serverId || activeDetailSource?.serverId,
+            explicitServerId: true,
+          })
+        );
         epList.appendChild(row);
       }
     };
@@ -1467,6 +1843,9 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
       seasonTabs.appendChild(sb);
     }
     renderSeasonEpisodes(activeSeason);
+  };
+  if (episodes.length > 0) {
+    renderDetailEpisodes(episodes);
   }
 
   // Render Cast Cards
@@ -2065,18 +2444,25 @@ function renderFinderResultCard(match) {
     btnDl.innerHTML = `${ph("plus", "regular", 14)}<span>${canRequest ? "Request HD" : (badge?.text || "Requested")}</span>`;
     btnDl.disabled = !canRequest;
     if (canRequest) {
-      btnDl.addEventListener("click", () =>
+      btnDl.addEventListener("click", async () => {
+        const target = await pickSeerrServerForRequest(match.title, false);
+        if (target.cancelled) return;
         runButtonAction(
           btnDl,
           async () => {
-            await invoke("seerr_request_media", { mediaType: "movie", tmdbId: match.tmdbId, is4k: false });
+            await invoke("seerr_request_media", {
+              mediaType: "movie",
+              tmdbId: match.tmdbId,
+              is4k: false,
+              serverId: target.serverId,
+            });
             match.mediaStatus = 2;
-            showToast(`Queued "${match.title}" on Seerr!`, "ok");
+            showToast(`Queued "${match.title}" on ${target.serverName}!`, "ok");
             loadRequests(true);
           },
           { pendingLabel: "Requesting…", okLabel: "Queued ✓" }
-        )
-      );
+        );
+      });
     }
     ctas.appendChild(btnDl);
   }
@@ -2715,7 +3101,13 @@ function renderDockRecentStub() {
   }
   const latest = list[0];
   const accent = latest.accentColor || "#a855f7";
-  const meta = [latest.watchedDate, `Screen ${latest.screenNumber || 1}`, latest.userRating ? `★ ${latest.userRating}/5` : ""]
+  const rows = "ABCDEFGHJKLM";
+  const seed = hashStubSeed(latest.id || latest.title || "finseerr");
+  const rowLetter = rows[seed % rows.length];
+  const seatNum = String((seed % 18) + 1).padStart(2, "0");
+  const screenNum = String(latest.screenNumber || ((seed % 12) + 1)).padStart(2, "0");
+  const dateLabel = formatTicketDate(latest.watchedDate);
+  const meta = [dateLabel, latest.userRating ? `★ ${latest.userRating}/5` : ""]
     .filter(Boolean)
     .join(" · ");
   host.innerHTML = "";
@@ -2724,12 +3116,21 @@ function renderDockRecentStub() {
   btn.className = "fs-dock-stub-mini";
   btn.style.setProperty("--stub-accent", accent);
   btn.innerHTML = `
-    ${latest.posterUrl ? `<img class="fs-dock-stub-poster" src="${esc(latest.posterUrl)}" alt="${esc(latest.title)}" />` : `<div class="fs-dock-stub-poster"></div>`}
+    <div class="fs-dock-stub-poster-bleed">
+      ${latest.posterUrl ? `<img src="${esc(latest.posterUrl)}" alt="${esc(latest.title)}" />` : ""}
+      <div class="fs-dock-stub-poster-fade" aria-hidden="true"></div>
+    </div>
     <div class="fs-dock-stub-info">
+      <div class="fs-dock-stub-eyebrow">FINSEERR CINEMA</div>
       <div class="fs-dock-stub-title">${esc(latest.title)}</div>
       <div class="fs-dock-stub-meta">${esc(meta)}</div>
     </div>
+    <div class="fs-dock-stub-tear">
+      <span class="fs-dock-stub-seat">${rowLetter}${seatNum}</span>
+      <span class="fs-dock-stub-scr">SCR ${screenNum}</span>
+    </div>
   `;
+  attachResilientImage(btn.querySelector("img"), latest.title);
   btn.addEventListener("click", () => {
     selectView("stubs");
     renderTicketStubs();
@@ -2771,36 +3172,40 @@ function renderTicketStubs() {
       )
       .join("");
 
+    const compactTime = (stub.startTime || "")
+      .replace(/\s*PM$/i, "p")
+      .replace(/\s*AM$/i, "a");
+    const subParts = [
+      stub.runtimeMinutes ? `${stub.runtimeMinutes} MIN` : "",
+      formatTicketDate(stub.watchedDate),
+    ].filter(Boolean);
+
     card.innerHTML = `
-      <div class="fs-stub-main">
-        <div class="fs-stub-ribbon">
-          <span class="fs-stub-cinema">FINSEERR CINEMA</span>
-          <span class="fs-stub-date">${esc(formatTicketDate(stub.watchedDate))}</span>
-        </div>
-        <div class="fs-stub-content">
-          <div class="fs-stub-poster">
-            ${stub.posterUrl ? `<img src="${esc(stub.posterUrl)}" alt="${esc(stub.title)}" />` : `<div class="fs-poster-fallback">${esc(stub.title)}</div>`}
-          </div>
-          <div class="fs-stub-details">
-            <div class="fs-stub-title" title="${esc(stub.title)}">${esc(stub.title)}</div>
-            <div class="fs-stub-subline">
-              ${stub.year ? `<span>${esc(stub.year)}</span>` : ""}
-              ${stub.runtimeMinutes ? `<span>${stub.runtimeMinutes} MIN</span>` : ""}
-              <span>${esc(stub.startTime)}</span>
-            </div>
-            <div class="fs-stub-seat-strip">
-              <div class="fs-stub-seat-cell"><span>AUDITORIUM</span><strong>${screenNum}</strong></div>
-              <div class="fs-stub-seat-cell"><span>ROW</span><strong>${rowLetter}</strong></div>
-              <div class="fs-stub-seat-cell"><span>SEAT</span><strong>${seatNum}</strong></div>
-            </div>
+      <div class="fs-stub-poster-bleed">
+        ${stub.posterUrl ? `<img src="${esc(stub.posterUrl)}" alt="${esc(stub.title)}" />` : `<div class="fs-poster-fallback">${esc(stub.title)}</div>`}
+        <div class="fs-stub-poster-fade" aria-hidden="true"></div>
+        ${stub.year ? `<span class="fs-stub-poster-year">${esc(stub.year)}</span>` : ""}
+      </div>
+      <div class="fs-stub-body">
+        <div class="fs-stub-top">
+          <div class="fs-stub-eyebrow-row">
+            <span class="fs-stub-cinema">FINSEERR CINEMA</span>
             <div class="fs-stub-stars">${starsHtml}</div>
           </div>
+          <div class="fs-stub-title" title="${esc(stub.title)}">${esc(stub.title)}</div>
+          <div class="fs-stub-subline">${subParts.map((p) => `<span>${esc(p)}</span>`).join("")}</div>
+        </div>
+        <div class="fs-stub-seat-strip">
+          <div class="fs-stub-seat-cell"><span>SCR</span><strong>${screenNum}</strong></div>
+          <div class="fs-stub-seat-cell"><span>ROW</span><strong>${rowLetter}</strong></div>
+          <div class="fs-stub-seat-cell"><span>SEAT</span><strong>${seatNum}</strong></div>
+          <div class="fs-stub-seat-cell"><span>TIME</span><strong>${esc(compactTime || "--")}</strong></div>
         </div>
       </div>
       <div class="fs-stub-tear">
         <button type="button" class="fs-stub-del" data-role="del-stub" title="Remove ticket stub" aria-label="Remove ticket stub">✕</button>
         <div class="fs-stub-admit">ADMIT ONE</div>
-        <div class="fs-stub-tear-seat">SCR ${screenNum} · ${rowLetter}${seatNum}</div>
+        <div class="fs-stub-tear-seat">${screenNum} · ${rowLetter}${seatNum}</div>
         <div class="fs-stub-barcode-wrap">
           ${buildStubBarcodeSvg(seed)}
           <span class="fs-stub-serial">№ ${serial}</span>
@@ -2832,6 +3237,22 @@ function renderTicketStubs() {
 // ============================================================================
 // Incremental Card Appending & Rendering (Library, Discover, Requests, Dock)
 // ============================================================================
+let hoverFocusTimer = null;
+function scheduleHoverFocus(item) {
+  if (!item || state.selectedItem?.key === item.key) return;
+  if (hoverFocusTimer) clearTimeout(hoverFocusTimer);
+  hoverFocusTimer = setTimeout(() => {
+    hoverFocusTimer = null;
+    selectInspectorItem(item);
+  }, 75);
+}
+function cancelHoverFocus() {
+  if (hoverFocusTimer) {
+    clearTimeout(hoverFocusTimer);
+    hoverFocusTimer = null;
+  }
+}
+
 function createPosterCardElement(raw, source, parentReactiveCard) {
   const item = { ...raw, source };
   const jfId = resolveJellyfinId(item);
@@ -2840,9 +3261,10 @@ function createPosterCardElement(raw, source, parentReactiveCard) {
   const isSelected = state.selectedItem?.key === key;
   const hasProgress = item.playedPercentage > 1 && item.playedPercentage < 96;
 
+  const isCollection = item.mediaType === "collection";
   const card = document.createElement("button");
   card.type = "button";
-  card.className = `fs-media-card hi-card-interactive${isSelected ? " is-selected" : ""}`;
+  card.className = `fs-media-card hi-card-interactive${isSelected ? " is-selected" : ""}${isCollection ? " is-collection" : ""}`;
   card.dataset.role = "media-card";
   card.dataset.itemKey = key;
   card.dataset.status = hasProgress ? "progress" : badge?.statusKey || "neutral";
@@ -2851,10 +3273,14 @@ function createPosterCardElement(raw, source, parentReactiveCard) {
     ? `<div class="fs-progress-track"><div class="fs-progress-fill" style="width:${item.playedPercentage.toFixed(1)}%"></div></div>`
     : "";
 
-  const badgeHtml = badge
+  const badgeHtml = isCollection
+    ? `<span class="fs-badge purple">${esc(item.subtitle || "Box Set")}</span>`
+    : badge
     ? `<span class="fs-badge ${badge.cls}">${esc(badge.text)}</span>`
     : "<span></span>";
-  const typeTag = `<span class="fs-badge is-poster-type">${item.mediaType === "tv" ? "Series" : "Movie"}</span>`;
+  const typeTag = `<span class="fs-badge is-poster-type">${
+    isCollection ? "Collection" : item.mediaType === "tv" ? "Series" : "Movie"
+  }</span>`;
 
   const posterHtml = item.posterUrl
     ? `<img src="${esc(item.posterUrl)}" alt="${esc(item.title)}" />`
@@ -2878,7 +3304,16 @@ function createPosterCardElement(raw, source, parentReactiveCard) {
 
   wireMovieCardInteractions(card, item, parentReactiveCard);
 
-  card.addEventListener("click", () => openMediaDetail({ ...item, key }));
+  card.addEventListener("pointerenter", () => scheduleHoverFocus({ ...item, key }));
+  card.addEventListener("pointerleave", cancelHoverFocus);
+  card.addEventListener("click", () => {
+    cancelHoverFocus();
+    if (isCollection) {
+      openCollectionView(item);
+    } else {
+      openMediaDetail({ ...item, key });
+    }
+  });
   return card;
 }
 
@@ -2931,6 +3366,7 @@ function createRequestRowElement(req) {
   attachResilientImage(row.querySelector("img"), req.mediaType.toUpperCase());
 
   row.addEventListener("pointerenter", () => {
+    scheduleHoverFocus(item);
     if (req.posterUrl) {
       getPosterColor(req.posterUrl).then((color) => {
         const reqCard = document.getElementById("requestsCard");
@@ -2940,6 +3376,7 @@ function createRequestRowElement(req) {
       });
     }
   });
+  row.addEventListener("pointerleave", cancelHoverFocus);
 
   row.addEventListener("click", (e) => {
     if (e.target.closest('[data-role="play-req"]')) {
@@ -2996,6 +3433,8 @@ function renderContinueHero() {
         title: item.title,
         year: item.year,
         tmdbId: item.tmdbId,
+        serverId: item.serverId,
+        explicitServerId: true,
         resumeSeconds: (item.playbackPositionTicks || 0) / 10_000_000,
       })
     );
@@ -3035,6 +3474,8 @@ function renderDockQueues() {
           title: item.title,
           year: item.year,
           tmdbId: item.tmdbId,
+          serverId: item.serverId,
+          explicitServerId: true,
           resumeSeconds: (item.playbackPositionTicks || 0) / 10_000_000,
         })
       );
@@ -3077,6 +3518,9 @@ function renderDockQueues() {
 }
 
 function selectInspectorItem(item) {
+  if (item && state.selectedItem?.key === item.key && document.getElementById("inspectorBody")?.children.length > 0) {
+    return;
+  }
   state.selectedItem = item;
   document.querySelectorAll(".fs-media-card.is-selected").forEach((el) => el.classList.remove("is-selected"));
   document.querySelectorAll(".fs-media-card").forEach((el) => {
@@ -3159,6 +3603,7 @@ function selectInspectorItem(item) {
 
   if (jfId) {
     const resumeSec = (item.playbackPositionTicks || 0) / 10_000_000;
+    const itemSources = resolveJellyfinSources(item);
     const hasResume = resumeSec > 15 || (item.playedPercentage > 1 && item.playedPercentage < 96);
     const baseHint = {
       mediaType: item.mediaType,
@@ -3169,6 +3614,8 @@ function selectInspectorItem(item) {
       rating: item.rating,
       overview: item.overview,
       resumeSeconds: resumeSec,
+      sources: itemSources,
+      serverId: item.serverId,
     };
 
     const btnPlay = document.createElement("button");
@@ -3203,7 +3650,18 @@ function selectInspectorItem(item) {
     btnMpv.textContent = "Open in MPV";
     btnMpv.addEventListener("click", async () => {
       try {
-        const info = await invoke("jellyfin_playback_info", { itemId: jfId });
+        let targetId = jfId;
+        let targetServerId = item.serverId || null;
+        if (itemSources.length >= 2) {
+          const picked = await promptChooseServer(item.title, itemSources);
+          if (!picked) return;
+          targetId = picked.itemId;
+          targetServerId = picked.serverId;
+        }
+        const info = await invoke("jellyfin_playback_info", {
+          itemId: targetId,
+          serverId: targetServerId,
+        });
         await invoke("open_in_mpv", {
           streamUrl: info.directUrl,
           title: info.title,
@@ -3223,7 +3681,9 @@ function selectInspectorItem(item) {
     btnReq.textContent = canRequest ? "Request HD" : badge?.text || "Requested";
     btnReq.disabled = !canRequest;
     if (canRequest) {
-      btnReq.addEventListener("click", () =>
+      btnReq.addEventListener("click", async () => {
+        const target = await pickSeerrServerForRequest(item.title, false);
+        if (target.cancelled) return;
         runButtonAction(
           btnReq,
           async () => {
@@ -3231,13 +3691,14 @@ function selectInspectorItem(item) {
               mediaType: item.mediaType || "movie",
               tmdbId: item.tmdbId,
               is4k: false,
+              serverId: target.serverId,
             });
-            showToast(`Requested "${item.title}" on Seerr`, "ok");
+            showToast(`Requested "${item.title}" on ${target.serverName}`, "ok");
             await loadRequests(true);
           },
           { pendingLabel: "REQUESTING…", okLabel: "REQUESTED ✓" }
-        )
-      );
+        );
+      });
     }
     actions.appendChild(btnReq);
 
@@ -3246,7 +3707,9 @@ function selectInspectorItem(item) {
       btn4k.type = "button";
       btn4k.className = "ui-btn";
       btn4k.textContent = "Request 4K";
-      btn4k.addEventListener("click", () =>
+      btn4k.addEventListener("click", async () => {
+        const target = await pickSeerrServerForRequest(item.title, true);
+        if (target.cancelled) return;
         runButtonAction(
           btn4k,
           async () => {
@@ -3254,13 +3717,14 @@ function selectInspectorItem(item) {
               mediaType: item.mediaType || "movie",
               tmdbId: item.tmdbId,
               is4k: true,
+              serverId: target.serverId,
             });
-            showToast(`Requested 4K "${item.title}" on Seerr`, "ok");
+            showToast(`Requested 4K "${item.title}" on ${target.serverName}`, "ok");
             await loadRequests(true);
           },
           { pendingLabel: "REQUESTING…", okLabel: "REQUESTED ✓" }
-        )
-      );
+        );
+      });
       actions.appendChild(btn4k);
     }
   }
@@ -3269,17 +3733,46 @@ function selectInspectorItem(item) {
 // ============================================================================
 // Paginated Data Loading + Infinite Scroll Sentinels
 // ============================================================================
+function syncLibraryServerFilterDropdown() {
+  const sel = document.getElementById("selLibraryServer");
+  if (!sel) return;
+  const enabled = getEnabledJellyfinServers();
+  if (enabled.length < 2) {
+    state.libraryServerFilter = "all";
+    sel.hidden = true;
+    sel.innerHTML = `<option value="all">All Servers</option>`;
+    sel.value = "all";
+    return;
+  }
+  const prev = state.libraryServerFilter || "all";
+  sel.innerHTML = `<option value="all">All Servers (${enabled.length})</option>`;
+  for (const srv of enabled) {
+    const opt = document.createElement("option");
+    opt.value = srv.id;
+    opt.textContent = getServerDisplayName(srv);
+    sel.appendChild(opt);
+  }
+  const valid = prev === "all" || enabled.some((s) => s.id === prev);
+  state.libraryServerFilter = valid ? prev : "all";
+  sel.value = state.libraryServerFilter;
+  sel.hidden = false;
+}
+
 async function loadJellyfinHome() {
+  syncLibraryServerFilterDropdown();
   try {
     const payload = await invoke("jellyfin_home");
     state.jellyfinConnected = true;
     state.continueWatching = payload.continueWatching || [];
     state.tmdbMap = payload.tmdbMap || {};
+    state.tmdbSources = payload.tmdbSources || {};
+    state.serverStatuses = payload.serverStatuses || [];
     updateTopbarTelemetry();
     renderDockQueues();
     await loadLibraryPage(true);
   } catch (_) {
     state.jellyfinConnected = false;
+    state.serverStatuses = [];
     updateTopbarTelemetry();
     document.getElementById("libraryCountTag").textContent = "Not connected";
     document.getElementById("libraryGrid").innerHTML =
@@ -3462,6 +3955,47 @@ function renderDiscoverFilterPopover() {
   });
 }
 
+async function openCollectionView(collectionItem) {
+  const banner = document.getElementById("collectionBanner");
+  const titleEl = document.getElementById("collectionBannerTitle");
+  const countEl = document.getElementById("collectionBannerCount");
+  const grid = document.getElementById("libraryGrid");
+  if (!banner || !grid) return;
+
+  state.activeCollection = collectionItem;
+  state.librarySearchResults = [];
+  if (titleEl) titleEl.textContent = collectionItem.title || "Collection";
+  if (countEl) countEl.textContent = "Loading…";
+  banner.hidden = false;
+  grid.innerHTML = `<div class="fs-empty-hint">Loading collection titles…</div>`;
+
+  try {
+    const items = await invoke("jellyfin_collection_items", {
+      collectionId: collectionItem.id,
+      serverId: collectionItem.serverId || null,
+    });
+    if (state.activeCollection?.id !== collectionItem.id) return;
+    const list = items || [];
+    state.librarySearchResults = list;
+    if (countEl) countEl.textContent = `${list.length} title${list.length === 1 ? "" : "s"}`;
+    document.getElementById("libraryCountTag").textContent = `${collectionItem.title} · ${list.length} titles`;
+    renderFullPosterGrid(grid, list, "jellyfin");
+    const sc = document.getElementById("mainWorkspace");
+    if (sc && state.activeView === "home") sc.scrollTop = 0;
+    refreshHumanScroll();
+  } catch (err) {
+    showToast(`Failed to open collection: ${err}`, "danger");
+    closeCollectionView();
+  }
+}
+
+function closeCollectionView() {
+  state.activeCollection = null;
+  state.librarySearchResults = null;
+  const banner = document.getElementById("collectionBanner");
+  if (banner) banner.hidden = true;
+}
+
 async function loadLibraryPage(reset = false) {
   if (state.librarySearchResults !== null) return;
   if (!reset && (state.libraryLoadingMore || !state.libraryHasMore)) return;
@@ -3480,6 +4014,7 @@ async function loadLibraryPage(reset = false) {
       genres: state.libraryGenres.length ? state.libraryGenres : null,
       sortBy: state.librarySort,
       unwatchedOnly: state.libraryUnwatched,
+      serverFilter: state.libraryServerFilter !== "all" ? state.libraryServerFilter : null,
     });
     if (gen !== state.libraryGen) return;
 
@@ -3845,8 +4380,10 @@ function applySubtitleAppearancePrefs() {
   if (!captionLayer) return;
   const pct = Math.min(180, Math.max(60, Number(state.config?.ui?.subtitleSizePct ?? 100)));
   const col = state.config?.ui?.subtitleColor || "#ffffff";
+  const showBox = state.config?.ui?.subtitleBackgroundBox !== false;
   captionLayer.style.setProperty("--sub-scale", (pct / 100).toFixed(2));
   captionLayer.style.setProperty("--sub-color", col);
+  captionLayer.classList.toggle("no-bg-box", !showBox);
 }
 
 function updateCaptionsAtTime(curSec) {
@@ -4143,11 +4680,71 @@ function updateTimelineUI() {
 // ============================================================================
 // Theater Ambilight, Double Feature, Skip Intro/Up Next & Pre-Show Trivia
 // ============================================================================
-let ambilightTimer = null;
+const AMBI_W = 96;
+const AMBI_H = 54;
+const AMBI_DETECT_W = 48;
+const AMBI_DETECT_H = 64;
+
+let ambilightRafId = null;
 let ambilightPrimed = false;
+let ambilightLastSampleAt = 0;
+let ambilightLastCropDetectAt = 0;
+let ambilightCrop = { top: 0, bottom: 0, left: 0, right: 0 };
+let ambilightPendingCrop = { top: 0, bottom: 0, left: 0, right: 0 };
+let ambilightPendingCount = 0;
+let ambilightAppliedClip = "";
+let ambilightMaskKey = "";
+let ambilightLayoutKey = "";
+let ambilightBuffers = null;
+
+function setVideoAmbilightClip(clipCss) {
+  if (clipCss === ambilightAppliedClip) return;
+  ambilightAppliedClip = clipCss;
+  if (videoEl) {
+    videoEl.style.clipPath = clipCss;
+  }
+}
+
+function getAmbilightBuffers() {
+  if (ambilightBuffers) return ambilightBuffers;
+  const make = (w, h, opts) => {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    return { canvas: c, ctx: c.getContext("2d", opts) };
+  };
+  ambilightBuffers = {
+    raw: make(AMBI_W, AMBI_H),
+    smooth: make(AMBI_W, AMBI_H),
+    blur: make(AMBI_W, AMBI_H),
+    mask: make(AMBI_W, AMBI_H),
+    detect: make(AMBI_DETECT_W, AMBI_DETECT_H, { willReadFrequently: true }),
+  };
+  return ambilightBuffers;
+}
+
+function stopAmbilightLoop() {
+  if (ambilightRafId !== null) {
+    cancelAnimationFrame(ambilightRafId);
+    ambilightRafId = null;
+  }
+}
+
+function resetAmbilightState() {
+  ambilightPrimed = false;
+  ambilightLastSampleAt = 0;
+  ambilightLastCropDetectAt = 0;
+  ambilightCrop = { top: 0, bottom: 0, left: 0, right: 0 };
+  ambilightPendingCrop = { top: 0, bottom: 0, left: 0, right: 0 };
+  ambilightPendingCount = 0;
+  setVideoAmbilightClip("");
+  ambilightMaskKey = "";
+  ambilightLayoutKey = "";
+}
 
 function clearAmbilightCanvases() {
-  ambilightPrimed = false;
+  stopAmbilightLoop();
+  resetAmbilightState();
   const pane = document.querySelector(".fs-player-pane");
   pane?.classList.remove("has-ambilight");
   for (const id of ["ambilightStageCanvas", "ambilightOuterCanvas"]) {
@@ -4157,18 +4754,264 @@ function clearAmbilightCanvases() {
       ctx?.clearRect(0, 0, c.width, c.height);
     }
   }
+  if (ambilightBuffers) {
+    ambilightBuffers.smooth.ctx?.clearRect(0, 0, AMBI_W, AMBI_H);
+    ambilightBuffers.blur.ctx?.clearRect(0, 0, AMBI_W, AMBI_H);
+  }
 }
 
-function paintAmbilightCanvas(ctx, w, h, vw, vh, alpha) {
-  if (!ctx) return;
-  ctx.save();
-  // Pass 1: full video frame
-  ctx.globalAlpha = Math.min(1, alpha * 0.62);
-  ctx.drawImage(videoEl, 0, 0, vw, vh, 0, 0, w, h);
-  // Pass 2: 12% vertical / 4% horizontal inset crop so 16:9 encodes with baked-in 2.39:1 black bars still project vivid top & bottom colors
-  ctx.globalAlpha = Math.min(1, alpha * 0.62);
-  ctx.drawImage(videoEl, vw * 0.04, vh * 0.12, vw * 0.92, vh * 0.76, 0, 0, w, h);
-  ctx.restore();
+function detectBakedLetterbox(vw, vh, now) {
+  const currentlyClipped =
+    ambilightCrop.top > 0 || ambilightCrop.bottom > 0 || ambilightCrop.left > 0 || ambilightCrop.right > 0;
+  const intervalMs = currentlyClipped ? 180 : 350;
+  if (ambilightLastCropDetectAt > 0 && now - ambilightLastCropDetectAt < intervalMs) {
+    return;
+  }
+  ambilightLastCropDetectAt = now;
+  const { detect } = getAmbilightBuffers();
+  if (!detect.ctx) return;
+
+  try {
+    detect.ctx.drawImage(videoEl, 0, 0, vw, vh, 0, 0, AMBI_DETECT_W, AMBI_DETECT_H);
+    const data = detect.ctx.getImageData(0, 0, AMBI_DETECT_W, AMBI_DETECT_H).data;
+
+    let maxFrameLuma = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const luma = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+      if (luma > maxFrameLuma) maxFrameLuma = luma;
+    }
+    // Ignore fade-to-black / very dark frames so crop neither clips nor un-clips falsely
+    if (maxFrameLuma < 36) return;
+
+    const DARK = 14;
+    const maxV = Math.floor(AMBI_DETECT_H * 0.28);
+    const maxH = Math.floor(AMBI_DETECT_W * 0.25);
+
+    const isRowDark = (y) => {
+      for (let x = 3; x < AMBI_DETECT_W - 3; x++) {
+        const idx = (y * AMBI_DETECT_W + x) * 4;
+        const luma = (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
+        if (luma >= DARK) return false;
+      }
+      return true;
+    };
+
+    const isColDark = (x) => {
+      for (let y = 3; y < AMBI_DETECT_H - 3; y++) {
+        const idx = (y * AMBI_DETECT_W + x) * 4;
+        const luma = (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
+        if (luma >= DARK) return false;
+      }
+      return true;
+    };
+
+    let topBars = 0;
+    while (topBars < maxV && isRowDark(topBars)) topBars++;
+    let botBars = 0;
+    while (botBars < maxV && isRowDark(AMBI_DETECT_H - 1 - botBars)) botBars++;
+
+    let leftBars = 0;
+    while (leftBars < maxH && isColDark(leftBars)) leftBars++;
+    let rightBars = 0;
+    while (rightBars < maxH && isColDark(AMBI_DETECT_W - 1 - rightBars)) rightBars++;
+
+    const rawTb = Math.abs(topBars - botBars) <= 2 ? Math.min(topBars, botBars) : 0;
+    const rawLr = Math.abs(leftBars - rightBars) <= 2 ? Math.min(leftBars, rightBars) : 0;
+
+    // Require at least 3 vertical rows (~4.7%) or 2 horizontal cols (~4.2%) and keep a small safety margin
+    const measV = rawTb >= 3 ? Math.min(0.25, (rawTb - 0.25) / AMBI_DETECT_H) : 0;
+    const measH = rawLr >= 2 ? Math.min(0.25, (rawLr - 0.25) / AMBI_DETECT_W) : 0;
+
+    // Asymmetric hysteresis:
+    // - Shrink / un-clip IMMEDIATELY when content expands (e.g. IMAX aspect-ratio switch)
+    // - Grow / clip CONSERVATIVELY (require 4 consecutive pure-black detections ~1.4s)
+    const shrunkV = measV < ambilightCrop.top - 0.01;
+    const shrunkH = measH < ambilightCrop.left - 0.01;
+    if (shrunkV || shrunkH) {
+      ambilightCrop = {
+        top: shrunkV ? measV : ambilightCrop.top,
+        bottom: shrunkV ? measV : ambilightCrop.bottom,
+        left: shrunkH ? measH : ambilightCrop.left,
+        right: shrunkH ? measH : ambilightCrop.right,
+      };
+      ambilightPendingCount = 0;
+      return;
+    }
+
+    const grewV = measV > ambilightCrop.top + 0.01;
+    const grewH = measH > ambilightCrop.left + 0.01;
+    if (grewV || grewH) {
+      const samePending =
+        Math.abs(measV - ambilightPendingCrop.top) < 0.025 &&
+        Math.abs(measH - ambilightPendingCrop.left) < 0.025;
+      if (samePending) {
+        ambilightPendingCount++;
+      } else {
+        ambilightPendingCrop = { top: measV, bottom: measV, left: measH, right: measH };
+        ambilightPendingCount = 1;
+      }
+      if (ambilightPendingCount >= 4) {
+        ambilightCrop = { ...ambilightPendingCrop };
+        ambilightPendingCount = 0;
+      }
+    } else {
+      ambilightPendingCount = 0;
+    }
+  } catch (_) {}
+}
+
+function ensureAmbilightFalloffMask(picX, picY, picW, picH, bleedLeft, bleedTop, fieldW, fieldH, stageH) {
+  const key = [
+    Math.round(picX),
+    Math.round(picY),
+    Math.round(picW),
+    Math.round(picH),
+    Math.round(bleedLeft),
+    Math.round(bleedTop),
+    Math.round(fieldW),
+    Math.round(fieldH),
+    Math.round(stageH),
+  ].join("|");
+  if (key === ambilightMaskKey) return;
+  ambilightMaskKey = key;
+
+  const { mask } = getAmbilightBuffers();
+  if (!mask.ctx) return;
+  const img = mask.ctx.createImageData(AMBI_W, AMBI_H);
+  const d = img.data;
+  const picRight = picX + picW;
+  const picBottom = picY + picH;
+  const falloffScale = Math.max(135, Math.min(220, stageH * 0.22));
+
+  for (let y = 0; y < AMBI_H; y++) {
+    const syPx = ((y + 0.5) / AMBI_H) * fieldH - bleedTop;
+    const dyPx = syPx < picY ? picY - syPx : syPx > picBottom ? syPx - picBottom : 0;
+    for (let x = 0; x < AMBI_W; x++) {
+      const sxPx = ((x + 0.5) / AMBI_W) * fieldW - bleedLeft;
+      const dxPx = sxPx < picX ? picX - sxPx : sxPx > picRight ? sxPx - picRight : 0;
+      const distPx = Math.hypot(dxPx, dyPx);
+      const a = distPx <= 0 ? 255 : Math.round(Math.exp(-distPx / falloffScale) * 255);
+      const idx = (y * AMBI_W + x) * 4;
+      d[idx] = 255;
+      d[idx + 1] = 255;
+      d[idx + 2] = 255;
+      d[idx + 3] = a;
+    }
+  }
+  mask.ctx.putImageData(img, 0, 0);
+}
+
+function paintAmbilightPipeline(vw, vh, crop, picX, picY, picW, picH, bleedLeft, bleedTop, fieldW, fieldH, stageH, alpha, forceImmediate) {
+  const { raw, smooth, blur, mask } = getAmbilightBuffers();
+  const rctx = raw.ctx;
+  const sctx = smooth.ctx;
+  const bctx = blur.ctx;
+  if (!rctx || !sctx || !bctx) return null;
+
+  const sx = vw * crop.left;
+  const sy = vh * crop.top;
+  const sw = Math.max(1, vw * (1 - crop.left - crop.right));
+  const sh = Math.max(1, vh * (1 - crop.top - crop.bottom));
+
+  const cx0 = ((picX + bleedLeft) / fieldW) * AMBI_W;
+  const cy0 = ((picY + bleedTop) / fieldH) * AMBI_H;
+  const cw = (picW / fieldW) * AMBI_W;
+  const ch = (picH / fieldH) * AMBI_H;
+  const cx1 = cx0 + cw;
+  const cy1 = cy0 + ch;
+
+  const stripH = Math.max(1, sh * 0.14);
+  const stripW = Math.max(1, sw * 0.12);
+  const insetX = sw * 0.02;
+  const insetY = sh * 0.02;
+
+  // 1. Project active video & mirrored edge strips 1:1 aligned to the movie's true edges
+  rctx.globalAlpha = 1;
+  rctx.drawImage(videoEl, sx, sy, sw, sh, cx0, cy0, cw, ch);
+
+  if (cy0 > 0.05) {
+    rctx.save();
+    rctx.translate(0, cy0);
+    rctx.scale(1, -1);
+    rctx.drawImage(videoEl, sx, sy + insetY, sw, stripH, cx0, 0, cw, cy0);
+    rctx.restore();
+  }
+  if (cy1 < AMBI_H - 0.05) {
+    const botH = AMBI_H - cy1;
+    rctx.save();
+    rctx.translate(0, cy1);
+    rctx.scale(1, -1);
+    rctx.drawImage(videoEl, sx, sy + sh - insetY - stripH, sw, stripH, cx0, -botH, cw, botH);
+    rctx.restore();
+  }
+  if (cx0 > 0.05) {
+    rctx.save();
+    rctx.translate(cx0, 0);
+    rctx.scale(-1, 1);
+    rctx.drawImage(videoEl, sx + insetX, sy, stripW, sh, 0, cy0, cx0, ch);
+    rctx.restore();
+  }
+  if (cx1 < AMBI_W - 0.05) {
+    const rightW = AMBI_W - cx1;
+    rctx.save();
+    rctx.translate(cx1, 0);
+    rctx.scale(-1, 1);
+    rctx.drawImage(videoEl, sx + sw - insetX - stripW, sy, stripW, sh, -rightW, cy0, rightW, ch);
+    rctx.restore();
+  }
+
+  // 4 corners
+  if (cx0 > 0.05 && cy0 > 0.05) {
+    rctx.drawImage(videoEl, sx + insetX, sy + insetY, stripW, stripH, 0, 0, cx0, cy0);
+  }
+  if (cx1 < AMBI_W - 0.05 && cy0 > 0.05) {
+    rctx.drawImage(videoEl, sx + sw - insetX - stripW, sy + insetY, stripW, stripH, cx1, 0, AMBI_W - cx1, cy0);
+  }
+  if (cx0 > 0.05 && cy1 < AMBI_H - 0.05) {
+    rctx.drawImage(videoEl, sx + insetX, sy + sh - insetY - stripH, stripW, stripH, 0, cy1, cx0, AMBI_H - cy1);
+  }
+  if (cx1 < AMBI_W - 0.05 && cy1 < AMBI_H - 0.05) {
+    rctx.drawImage(videoEl, sx + sw - insetX - stripW, sy + sh - insetY - stripH, stripW, stripH, cx1, cy1, AMBI_W - cx1, AMBI_H - cy1);
+  }
+
+  // 2. Smooth temporal interpolation (delta-time damped)
+  if (forceImmediate || !ambilightPrimed || alpha >= 0.99) {
+    sctx.globalAlpha = 1;
+    sctx.clearRect(0, 0, AMBI_W, AMBI_H);
+    sctx.drawImage(raw.canvas, 0, 0);
+  } else {
+    sctx.globalAlpha = alpha;
+    sctx.drawImage(raw.canvas, 0, 0);
+    sctx.globalAlpha = 1;
+  }
+
+  // 3. Soft GPU-lightweight blur on tiny 96x54 canvas + monotonic radial distance falloff
+  ensureAmbilightFalloffMask(picX, picY, picW, picH, bleedLeft, bleedTop, fieldW, fieldH, stageH);
+
+  bctx.globalCompositeOperation = "source-over";
+  bctx.clearRect(0, 0, AMBI_W, AMBI_H);
+  bctx.filter = "blur(5.5px) saturate(1.55) brightness(0.96)";
+  bctx.drawImage(smooth.canvas, 0, 0);
+  bctx.filter = "none";
+  bctx.globalCompositeOperation = "destination-in";
+  bctx.drawImage(mask.canvas, 0, 0);
+  bctx.globalCompositeOperation = "source-over";
+
+  return blur.canvas;
+}
+
+function canRunAmbilight() {
+  const hasActiveMedia = Boolean(state.nowPlaying || state.preshow.active || state.singleTrailerActive);
+  const settingOn =
+    state.config?.ui?.cinemaAmbilight !== false &&
+    document.documentElement.dataset.theme !== "liquidglass";
+  if (!settingOn || !hasActiveMedia) return { enabled: false, visible: false };
+
+  const visible =
+    state.activeView === "player" ||
+    state.windowMode === "compact" ||
+    Boolean(document.fullscreenElement);
+  return { enabled: true, visible };
 }
 
 function sampleAmbilightFrame(forceImmediate = false) {
@@ -4177,24 +5020,15 @@ function sampleAmbilightFrame(forceImmediate = false) {
   const outerCanvas = document.getElementById("ambilightOuterCanvas");
   if (!pane || !stageCanvas) return;
 
-  const hasActiveMedia = Boolean(state.nowPlaying || state.preshow.active || state.singleTrailerActive);
-  const settingOn =
-    state.config?.ui?.cinemaAmbilight !== false &&
-    document.documentElement.dataset.theme !== "liquidglass";
-
-  if (!settingOn || !hasActiveMedia) {
-    if (pane.classList.contains("has-ambilight")) {
+  const { enabled, visible } = canRunAmbilight();
+  if (!enabled) {
+    if (pane.classList.contains("has-ambilight") || ambilightRafId !== null) {
       clearAmbilightCanvases();
     }
     return;
   }
 
-  const visibleInUi =
-    state.activeView === "player" ||
-    state.windowMode === "compact" ||
-    Boolean(document.fullscreenElement);
-
-  if (!visibleInUi || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) {
+  if (!visible || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) {
     return;
   }
 
@@ -4202,35 +5036,156 @@ function sampleAmbilightFrame(forceImmediate = false) {
     return;
   }
 
+  const now = performance.now();
+  const dt = ambilightLastSampleAt > 0 ? Math.min(250, now - ambilightLastSampleAt) : 100;
+  ambilightLastSampleAt = now;
+
   const vw = videoEl.videoWidth;
   const vh = videoEl.videoHeight;
-  const stageW = playerStage.clientWidth;
-  const stageH = playerStage.clientHeight;
-  if (stageW > 0 && stageH > 0) {
-    const scale = Math.min(stageW / vw, stageH / vh);
-    const fitW = Math.round(vw * scale);
-    const fitH = Math.round(vh * scale);
-    // Size the blurred stage canvas right behind the fitted video rectangle so light radiates naturally outward from the movie's true edges
-    stageCanvas.style.width = `${fitW + 150}px`;
-    stageCanvas.style.height = `${fitH + 150}px`;
+  const stageRect = playerStage.getBoundingClientRect();
+  const stageW = stageRect.width;
+  const stageH = stageRect.height;
+  if (stageW <= 0 || stageH <= 0) return;
+
+  const paneRect = pane.getBoundingClientRect();
+  const useOuter = Boolean(outerCanvas && state.windowMode === "full" && !document.fullscreenElement);
+
+  const bleedTop = useOuter ? Math.max(0, Math.ceil(stageRect.top)) + 4 : 0;
+  const bleedLeft = useOuter ? Math.max(0, Math.ceil(stageRect.left)) + 4 : 0;
+  const bleedRight = useOuter ? Math.max(0, Math.ceil(window.innerWidth - stageRect.right)) + 4 : 0;
+  const bleedBottom = useOuter ? Math.max(0, Math.ceil(window.innerHeight - stageRect.bottom)) + 4 : 0;
+  const fieldW = stageW + bleedLeft + bleedRight;
+  const fieldH = stageH + bleedTop + bleedBottom;
+  const outerOffsetX = stageRect.left - paneRect.left - bleedLeft;
+  const outerOffsetY = stageRect.top - paneRect.top - bleedTop;
+
+  // Sync both canvases to the exact same screen coordinates so app chrome is a seamless extension of the player
+  const layoutKey = `${Math.round(bleedLeft)}|${Math.round(bleedTop)}|${Math.round(fieldW)}|${Math.round(fieldH)}|${Math.round(outerOffsetX)}|${Math.round(outerOffsetY)}|${useOuter ? 1 : 0}`;
+  if (layoutKey !== ambilightLayoutKey) {
+    ambilightLayoutKey = layoutKey;
+    if (stageCanvas.width !== AMBI_W || stageCanvas.height !== AMBI_H) {
+      stageCanvas.width = AMBI_W;
+      stageCanvas.height = AMBI_H;
+    }
+    stageCanvas.style.left = `${-bleedLeft}px`;
+    stageCanvas.style.top = `${-bleedTop}px`;
+    stageCanvas.style.width = `${fieldW}px`;
+    stageCanvas.style.height = `${fieldH}px`;
+
+    if (outerCanvas) {
+      if (outerCanvas.width !== AMBI_W || outerCanvas.height !== AMBI_H) {
+        outerCanvas.width = AMBI_W;
+        outerCanvas.height = AMBI_H;
+      }
+      outerCanvas.style.left = `${outerOffsetX}px`;
+      outerCanvas.style.top = `${outerOffsetY}px`;
+      outerCanvas.style.width = `${fieldW}px`;
+      outerCanvas.style.height = `${fieldH}px`;
+    }
   }
 
-  const alpha = forceImmediate || !ambilightPrimed ? 1.0 : 0.34;
+  // Throttled automatic detection of baked-in 2.39:1 black bars (fast un-clip, conservative clip)
+  if (forceImmediate) ambilightLastCropDetectAt = 0;
+  detectBakedLetterbox(vw, vh, now);
+
+  const fitScale = Math.min(stageW / vw, stageH / vh);
+  const fitW = vw * fitScale;
+  const fitH = vh * fitScale;
+  const fitX = (stageW - fitW) / 2;
+  const fitY = (stageH - fitH) / 2;
+
+  const hasBakedBar =
+    ambilightCrop.top > 0 || ambilightCrop.bottom > 0 || ambilightCrop.left > 0 || ambilightCrop.right > 0;
+  // Never clip <video> when a burned-in bitmap subtitle track (PGS/VOBSUB) is active, as text may sit in the black bar
+  const allowClip = hasBakedBar && state.burnedSubtitleIndex === null;
+  const activeCrop = allowClip ? ambilightCrop : { top: 0, bottom: 0, left: 0, right: 0 };
+
+  if (allowClip) {
+    const clipTopPx = Math.max(0, Math.floor(fitY + activeCrop.top * fitH));
+    const clipBotPx = Math.max(0, Math.floor(stageH - (fitY + fitH - activeCrop.bottom * fitH)));
+    const clipLeftPx = Math.max(0, Math.floor(fitX + activeCrop.left * fitW));
+    const clipRightPx = Math.max(0, Math.floor(stageW - (fitX + fitW - activeCrop.right * fitW)));
+    setVideoAmbilightClip(`inset(${clipTopPx}px ${clipRightPx}px ${clipBotPx}px ${clipLeftPx}px)`);
+  } else {
+    setVideoAmbilightClip("");
+  }
+
+  const picX = fitX + activeCrop.left * fitW;
+  const picY = fitY + activeCrop.top * fitH;
+  const picW = Math.max(1, fitW * (1 - activeCrop.left - activeCrop.right));
+  const picH = Math.max(1, fitH * (1 - activeCrop.top - activeCrop.bottom));
+
+  const alpha = forceImmediate || !ambilightPrimed
+    ? 1.0
+    : Math.min(1.0, Math.max(0.18, 1 - Math.exp(-dt / 95)));
+
   try {
-    paintAmbilightCanvas(stageCanvas.getContext("2d"), stageCanvas.width, stageCanvas.height, vw, vh, alpha);
-    if (outerCanvas && state.windowMode === "full" && !document.fullscreenElement) {
-      paintAmbilightCanvas(outerCanvas.getContext("2d"), outerCanvas.width, outerCanvas.height, vw, vh, alpha);
+    const output = paintAmbilightPipeline(
+      vw, vh, activeCrop,
+      picX, picY, picW, picH,
+      bleedLeft, bleedTop, fieldW, fieldH, stageH,
+      alpha,
+      forceImmediate
+    );
+    if (!output) return;
+
+    const stageCtx = stageCanvas.getContext("2d");
+    if (stageCtx) {
+      stageCtx.clearRect(0, 0, AMBI_W, AMBI_H);
+      stageCtx.drawImage(output, 0, 0);
     }
+    if (useOuter && outerCanvas) {
+      const outerCtx = outerCanvas.getContext("2d");
+      if (outerCtx) {
+        outerCtx.clearRect(0, 0, AMBI_W, AMBI_H);
+        outerCtx.drawImage(output, 0, 0);
+      }
+    }
+
     ambilightPrimed = true;
     pane.classList.add("has-ambilight");
+    if (!videoEl.paused && !videoEl.ended && !document.hidden) {
+      ensureAmbilightLoop();
+    }
   } catch (_) {}
 }
 
+function ambilightLoopTick(now) {
+  ambilightRafId = null;
+  const { enabled, visible } = canRunAmbilight();
+  if (!enabled || !visible || document.hidden || videoEl.paused || videoEl.ended) {
+    return;
+  }
+  if (now - ambilightLastSampleAt >= 32) {
+    sampleAmbilightFrame(false);
+  }
+  ambilightRafId = requestAnimationFrame(ambilightLoopTick);
+}
+
+function ensureAmbilightLoop() {
+  if (ambilightRafId !== null) return;
+  const { enabled, visible } = canRunAmbilight();
+  if (!enabled || !visible || document.hidden || videoEl.paused || videoEl.ended) return;
+  ambilightRafId = requestAnimationFrame(ambilightLoopTick);
+}
+
 function startAmbilightPoller() {
-  if (ambilightTimer) return;
-  ambilightTimer = setInterval(() => sampleAmbilightFrame(false), 110);
   window.addEventListener("resize", () => {
+    ambilightLayoutKey = "";
     if (!document.hidden) sampleAmbilightFrame(true);
+  });
+  document.addEventListener("fullscreenchange", () => {
+    ambilightLayoutKey = "";
+    ambilightMaskKey = "";
+    requestAnimationFrame(() => sampleAmbilightFrame(true));
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopAmbilightLoop();
+    } else {
+      sampleAmbilightFrame(true);
+      ensureAmbilightLoop();
+    }
   });
 }
 
@@ -4353,6 +5308,8 @@ function playQueuedNextEpisode() {
     mediaType: "episode",
     title: nxt.title,
     posterUrl: nxt.posterUrl,
+    serverId: nxt.serverId || state.nowPlaying?.serverId,
+    explicitServerId: true,
     skipPreShow: true,
     forceFromStart: true,
   });
@@ -4486,9 +5443,10 @@ async function destroyHlsAndSession() {
   }
   if (state.nowPlaying?.playSessionId) {
     const sid = state.nowPlaying.playSessionId;
+    const srvId = state.nowPlaying.serverId || null;
     state.nowPlaying.playSessionId = "";
     try {
-      await invoke("jellyfin_stop_encoding", { playSessionId: sid });
+      await invoke("jellyfin_stop_encoding", { playSessionId: sid, serverId: srvId });
     } catch (_) {}
   }
 }
@@ -4503,9 +5461,12 @@ function reportProgress(eventType) {
   invoke("jellyfin_report_progress", {
     itemId: np.itemId,
     mediaSourceId: np.mediaSourceId,
+    playSessionId: np.playSessionId || null,
+    isHls: Boolean(np.isHls),
     positionSeconds: videoEl.currentTime || 0,
     isPaused: videoEl.paused,
     event: eventType,
+    serverId: np.serverId || null,
   }).catch(() => {});
 }
 
@@ -4540,6 +5501,7 @@ async function applySubtitleTrack(subIdx) {
         itemId: np.itemId,
         mediaSourceId: np.mediaSourceId,
         subtitleIndex: subIdx,
+        serverId: np.serverId || null,
       });
       state.vttCues = parseWebVtt(vtt);
       syncNativePipSubtitles();
@@ -4558,9 +5520,66 @@ async function applySubtitleTrack(subIdx) {
   }
 }
 
+function isEnglishSubtitleTrack(t) {
+  const lang = (t.language || "").trim().toLowerCase();
+  const label = (t.label || "").trim().toLowerCase();
+  return (
+    lang === "eng" ||
+    lang === "en" ||
+    lang === "english" ||
+    /\benglish\b/.test(label) ||
+    /\beng\b/.test(label)
+  );
+}
+
+function isPreferredSubtitleTrack(t) {
+  const pref = (state.config?.ui?.defaultAudioLanguage || "eng").trim().toLowerCase();
+  if (!pref || pref === "eng" || pref === "en" || pref === "original") {
+    return isEnglishSubtitleTrack(t);
+  }
+  const lang = (t.language || "").trim().toLowerCase();
+  const label = (t.label || "").trim().toLowerCase();
+  return lang === pref || lang.startsWith(pref) || label.includes(pref);
+}
+
+function subtitleKindRank(t) {
+  const label = (t.label || "").toLowerCase();
+  const forced = Boolean(t.isForced) || /\bforced\b/.test(label);
+  if (forced) return 2;
+  const sdh = /\bsdh\b|\bcc\b|hearing\s*impaired/.test(label);
+  if (sdh) return 1;
+  return 0; // Full / standard track first
+}
+
+function sortSubtitleTracksForMenu(tracks) {
+  return [...tracks].sort((a, b) => {
+    // 1. Preferred language (English by default) always first
+    const prefDiff = Number(isPreferredSubtitleTrack(b)) - Number(isPreferredSubtitleTrack(a));
+    if (prefDiff !== 0) return prefDiff;
+
+    // 2. For non-preferred languages, group alphabetically by language
+    if (!isPreferredSubtitleTrack(a)) {
+      const langA = (a.language || a.label || "").toLowerCase();
+      const langB = (b.language || b.label || "").toLowerCase();
+      if (langA !== langB) return langA.localeCompare(langB);
+    }
+
+    // 3. Instant text tracks (SRT/VTT/ASS) before server Burn-in tracks (PGS/VOBSUB)
+    const textDiff = Number(Boolean(b.isText)) - Number(Boolean(a.isText));
+    if (textDiff !== 0) return textDiff;
+
+    // 4. Full tracks before SDH/CC before Forced
+    const kindDiff = subtitleKindRank(a) - subtitleKindRank(b);
+    if (kindDiff !== 0) return kindDiff;
+
+    // 5. Preserve original Jellyfin stream order as tie-breaker
+    return (a.index ?? 0) - (b.index ?? 0);
+  });
+}
+
 function renderCcPopover() {
   const np = state.nowPlaying;
-  const tracks = np?.subtitleTracks || [];
+  const tracks = sortSubtitleTracksForMenu(np?.subtitleTracks || []);
   ccPopover.innerHTML = `<div class="fs-pop-heading">Closed Captions</div>`;
 
   const addOpt = (label, idx) => {
@@ -4584,10 +5603,98 @@ function renderCcPopover() {
     empty.textContent = "No subtitle tracks on this media.";
     ccPopover.appendChild(empty);
   } else {
+    let sawPreferred = false;
+    let addedDivider = false;
     for (const t of tracks) {
+      const isPref = isPreferredSubtitleTrack(t);
+      if (isPref) {
+        sawPreferred = true;
+      } else if (sawPreferred && !addedDivider) {
+        const sep = document.createElement("hr");
+        sep.className = "fs-pop-sep";
+        ccPopover.appendChild(sep);
+        addedDivider = true;
+      }
       const tag = t.isText ? "" : " · Burn-in";
       addOpt(`${t.label}${tag}`, t.index);
     }
+  }
+
+  // One-click Jellyfin remote subtitle search (OpenSubtitles / configured providers)
+  if (np?.itemId) {
+    const sep = document.createElement("hr");
+    sep.className = "fs-pop-sep";
+    ccPopover.appendChild(sep);
+
+    const searchBtn = document.createElement("button");
+    searchBtn.type = "button";
+    searchBtn.className = "ui-btn ui-btn--sm fs-cc-remote-btn";
+    searchBtn.textContent = "Search Online Subtitles…";
+    const remoteHost = document.createElement("div");
+    remoteHost.className = "fs-cc-remote-list hi-scroll";
+    remoteHost.hidden = true;
+
+    searchBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      searchBtn.disabled = true;
+      searchBtn.textContent = "Searching providers…";
+      remoteHost.hidden = false;
+      remoteHost.innerHTML = `<div class="fs-empty-hint" style="padding:6px;">Searching Jellyfin subtitle providers…</div>`;
+      try {
+        const lang = state.config?.ui?.defaultAudioLanguage || "eng";
+        const results = await invoke("jellyfin_search_remote_subtitles", {
+          itemId: np.itemId,
+          language: lang,
+          serverId: np.serverId || null,
+        });
+        searchBtn.textContent = "Search Online Subtitles…";
+        searchBtn.disabled = false;
+        if (!results || results.length === 0) {
+          remoteHost.innerHTML = `<div class="fs-empty-hint" style="padding:6px;">No remote subtitles found (${esc(lang)}).</div>`;
+          return;
+        }
+        remoteHost.innerHTML = "";
+        for (const opt of results) {
+          const row = document.createElement("button");
+          row.type = "button";
+          row.className = "fs-cc-remote-item";
+          const metaParts = [opt.format];
+          if (opt.isHashMatch) metaParts.push("★ Exact");
+          else if (opt.downloads > 0) metaParts.push(`${opt.downloads}↓`);
+          row.innerHTML = `
+            <span class="fs-cc-remote-name" title="${esc(opt.name)}">${esc(opt.name)}</span>
+            <span class="fs-cc-remote-meta">${esc(metaParts.join(" · "))}</span>
+          `;
+          row.addEventListener("click", async (ev) => {
+            ev.stopPropagation();
+            row.disabled = true;
+            row.querySelector(".fs-cc-remote-meta").textContent = "Downloading…";
+            try {
+              await invoke("jellyfin_download_remote_subtitle", {
+                itemId: np.itemId,
+                subtitleId: opt.id,
+                serverId: np.serverId || null,
+              });
+              showToast("Subtitle downloaded — reloading tracks…", "ok");
+              closePlayerPopovers();
+              await reloadCurrentStream(videoEl.currentTime || 0, !videoEl.paused);
+            } catch (err) {
+              row.disabled = false;
+              row.querySelector(".fs-cc-remote-meta").textContent = "Failed";
+              showToast(`Subtitle download failed: ${err}`, "danger");
+            }
+          });
+          remoteHost.appendChild(row);
+        }
+      } catch (err) {
+        searchBtn.textContent = "Search Online Subtitles…";
+        searchBtn.disabled = false;
+        remoteHost.innerHTML = `<div class="fs-empty-hint" style="padding:6px;">${esc(String(err))}</div>`;
+      }
+    });
+
+    ccPopover.appendChild(searchBtn);
+    ccPopover.appendChild(remoteHost);
   }
 }
 
@@ -4698,8 +5805,12 @@ function attachMediaSource(info, startAtSeconds, autoPlay) {
   if (info.isHls && window.Hls?.isSupported()) {
     const hls = new window.Hls({
       enableWorker: true,
+      lowLatencyMode: false,
       backBufferLength: 60,
-      maxBufferLength: 30,
+      maxBufferLength: 45,
+      maxMaxBufferLength: 90,
+      maxBufferSize: 120 * 1000 * 1000,
+      nudgeMaxRetry: 5,
       startPosition: startAtSeconds > 2 ? startAtSeconds : -1,
     });
     state.hls = hls;
@@ -4748,13 +5859,19 @@ async function reloadCurrentStream(seekSeconds, shouldPlay) {
   try {
     const info = await invoke("jellyfin_playback_info", {
       itemId,
+      serverId: np.serverId || null,
       maxBitrateBps: tier.bps,
       audioStreamIndex: state.selectedAudioIndex,
       burnSubtitleIndex: state.burnedSubtitleIndex,
       forceTranscode: tier.forceTranscode,
     });
     state.nowPlaying = info;
-    document.getElementById("playerSubtitle").textContent = [info.subtitle, info.playModeLabel]
+    const multiSrv = getEnabledJellyfinServers().length >= 2;
+    document.getElementById("playerSubtitle").textContent = [
+      info.subtitle,
+      info.playModeLabel,
+      multiSrv ? info.serverName : "",
+    ]
       .filter(Boolean)
       .join(" · ");
     attachMediaSource(info, seekSeconds, shouldPlay);
@@ -5387,6 +6504,7 @@ async function startCinemaPreShow({
   try {
     const trailers = await invoke("get_cinema_trailers", {
       itemId,
+      serverId: state.preshow.featureServerId || null,
       tmdbId: tmdbId || null,
       year: year || null,
     });
@@ -5395,7 +6513,11 @@ async function startCinemaPreShow({
     if (!trailers || trailers.length === 0) {
       stopCinemaPreShow(true);
       showToast("No era-matched trailers found — starting movie", "warn");
-      await playJellyfinItem(itemId, { skipPreShow: true });
+      await playJellyfinItem(itemId, {
+        skipPreShow: true,
+        serverId: state.preshow.featureServerId || undefined,
+        explicitServerId: Boolean(state.preshow.featureServerId),
+      });
       return;
     }
 
@@ -5406,13 +6528,41 @@ async function startCinemaPreShow({
     if (!state.preshow.active || token !== state.preshow.token) return;
     stopCinemaPreShow(true);
     showToast(`Skipping trailers (${err})`, "warn");
-    await playJellyfinItem(itemId, { skipPreShow: true });
+    await playJellyfinItem(itemId, {
+      skipPreShow: true,
+      serverId: state.preshow.featureServerId || undefined,
+      explicitServerId: Boolean(state.preshow.featureServerId),
+    });
   }
 }
 
 async function playJellyfinItem(itemId, metaHint = null) {
   try {
     let forceFromStart = metaHint?.forceFromStart;
+    let { serverId: resolvedServerId, rawItemId } = splitQualifiedId(itemId, metaHint?.serverId);
+    let activeItemId = rawItemId || itemId;
+    let resumeOverride = metaHint?.resumeSeconds;
+
+    // If this title exists on 2+ servers and the user hasn't already picked a specific server, ask which one!
+    if (!metaHint?.explicitServerId && metaHint?.mediaType !== "episode") {
+      const candidateSources = resolveJellyfinSources({
+        id: itemId,
+        serverId: resolvedServerId,
+        mediaType: metaHint?.mediaType,
+        tmdbId: metaHint?.tmdbId,
+        sources: metaHint?.sources,
+      });
+      if (candidateSources.length >= 2) {
+        const picked = await promptChooseServer(metaHint?.title || "Media", candidateSources);
+        if (!picked) return;
+        activeItemId = picked.itemId;
+        resolvedServerId = picked.serverId;
+        resumeOverride = (picked.playbackPositionTicks || 0) / 10_000_000;
+      } else if (candidateSources.length === 1) {
+        activeItemId = candidateSources[0].itemId;
+        resolvedServerId = candidateSources[0].serverId;
+      }
+    }
 
     // Resolve item metadata when Watch Trailers is enabled OR when user hasn't explicitly chosen Resume vs Start
     if ((state.config?.ui?.watchTrailers && !metaHint?.skipPreShow) || forceFromStart === undefined) {
@@ -5424,11 +6574,11 @@ async function playJellyfinItem(itemId, metaHint = null) {
       let rating = metaHint?.rating;
       let overview = metaHint?.overview;
       let runtimeMinutes = metaHint?.runtimeMinutes;
-      let resumeSeconds = metaHint?.resumeSeconds;
+      let resumeSeconds = resumeOverride;
 
       const known =
-        state.library.find((x) => x.id === itemId) ||
-        state.continueWatching.find((x) => x.id === itemId);
+        state.library.find((x) => x.id === activeItemId && (!resolvedServerId || x.serverId === resolvedServerId)) ||
+        state.continueWatching.find((x) => x.id === activeItemId && (!resolvedServerId || x.serverId === resolvedServerId));
       if (known) {
         mediaType = mediaType || known.mediaType;
         title = title || known.title;
@@ -5443,7 +6593,10 @@ async function playJellyfinItem(itemId, metaHint = null) {
       }
       if (!mediaType || !title || resumeSeconds === undefined) {
         try {
-          const det = await invoke("jellyfin_item_detail", { itemId });
+          const det = await invoke("jellyfin_item_detail", {
+            itemId: activeItemId,
+            serverId: resolvedServerId,
+          });
           mediaType = mediaType || det.item.mediaType;
           title = title || det.item.title;
           year = year || det.item.year;
@@ -5468,8 +6621,9 @@ async function playJellyfinItem(itemId, metaHint = null) {
         if (res.choice === "cancel") return;
         forceFromStart = res.forceFromStart;
         if (res.choice === "trailers") {
+          state.preshow.featureServerId = resolvedServerId || null;
           await startCinemaPreShow({
-            itemId,
+            itemId: resolvedServerId ? `${resolvedServerId}::${activeItemId}` : activeItemId,
             title: title || "Movie",
             year,
             tmdbId,
@@ -5505,7 +6659,8 @@ async function playJellyfinItem(itemId, metaHint = null) {
 
     const tier = QUALITY_TIERS.find((t) => t.id === state.qualityId) || QUALITY_TIERS[0];
     const info = await invoke("jellyfin_playback_info", {
-      itemId,
+      itemId: activeItemId,
+      serverId: resolvedServerId,
       maxBitrateBps: tier.bps,
       audioStreamIndex: null,
       burnSubtitleIndex: null,
@@ -5517,10 +6672,12 @@ async function playJellyfinItem(itemId, metaHint = null) {
 
     if (!state.selectedItem || state.selectedItem.isPreshowPreview) {
       selectInspectorItem({
-        key: `jf:${info.itemId}`,
+        key: `jf:${info.serverId || "default"}:${info.itemId}`,
         source: "jellyfin",
         id: info.itemId,
-        jellyfinMediaId: info.itemId,
+        serverId: info.serverId,
+        serverName: info.serverName,
+        jellyfinMediaId: info.serverId ? `${info.serverId}::${info.itemId}` : info.itemId,
         mediaType: "movie",
         mediaStatus: 5,
         title: info.title,
@@ -5531,7 +6688,12 @@ async function playJellyfinItem(itemId, metaHint = null) {
     }
 
     document.getElementById("playerTitle").textContent = info.title;
-    document.getElementById("playerSubtitle").textContent = [info.subtitle, info.playModeLabel]
+    const multiSrv = getEnabledJellyfinServers().length >= 2;
+    document.getElementById("playerSubtitle").textContent = [
+      info.subtitle,
+      info.playModeLabel,
+      multiSrv ? info.serverName : "",
+    ]
       .filter(Boolean)
       .join(" · ");
     document.getElementById("qualityBadgeText").textContent = tier.badge;
@@ -5551,7 +6713,7 @@ async function playJellyfinItem(itemId, metaHint = null) {
     state.iceCream.active = false;
     state.sessionStartedAt = Date.now();
     state.stubMintedForItemId = null;
-    ambilightPrimed = false;
+    resetAmbilightState();
     cancelUpNextCountdown(false);
     closeDoubleFeatureIntermission();
     syncDoubleFeatureBadge();
@@ -5616,13 +6778,265 @@ async function openCurrentInMpv() {
 // ============================================================================
 // Settings Form Hydration
 // ============================================================================
+function setJellyfinFormExpanded(open) {
+  const body = document.getElementById("jellyfinFormBody");
+  const btn = document.getElementById("btnToggleJellyfinForm");
+  const bar = document.getElementById("jellyfinPickerBar");
+  if (body) body.hidden = !open;
+  if (bar) bar.classList.toggle("is-collapsed", !open);
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(Boolean(open)));
+    btn.textContent = open ? "Hide Form ▴" : "Sign-In Details ▾";
+  }
+}
+
+function renderSettingsServerDropdown() {
+  const sel = document.getElementById("selJellyfinServer");
+  if (!sel) return;
+  if (!Array.isArray(state.settingsServers) || state.settingsServers.length === 0) {
+    state.settingsServers = [
+      {
+        id: `srv_${Date.now()}`,
+        name: "",
+        url: "",
+        token: "",
+        userId: "",
+        username: "",
+        enabled: true,
+      },
+    ];
+  }
+  if (!state.settingsServers.some((s) => s.id === state.selectedSettingsServerId)) {
+    state.selectedSettingsServerId = state.settingsServers[0].id;
+  }
+
+  sel.innerHTML = "";
+  for (let i = 0; i < state.settingsServers.length; i++) {
+    const srv = state.settingsServers[i];
+    const opt = document.createElement("option");
+    opt.value = srv.id;
+    const baseName = getServerDisplayName(srv) || `Server ${i + 1}`;
+    const userPart = srv.username ? ` (${srv.username})` : "";
+    const statusTag =
+      srv.enabled === false
+        ? " · Disabled"
+        : srv.token && srv.url
+        ? " · Connected"
+        : " · New Sign-In";
+    opt.textContent = `${baseName}${userPart}${statusTag}`;
+    sel.appendChild(opt);
+  }
+  const addOpt = document.createElement("option");
+  addOpt.value = "__add_new__";
+  addOpt.textContent = "+ Add New Sign-In…";
+  sel.appendChild(addOpt);
+
+  sel.value = state.selectedSettingsServerId;
+}
+
+function loadSelectedServerIntoForm() {
+  const srv =
+    state.settingsServers.find((s) => s.id === state.selectedSettingsServerId) ||
+    state.settingsServers[0];
+  if (!srv) return;
+  state.selectedSettingsServerId = srv.id;
+
+  const sel = document.getElementById("selJellyfinServer");
+  if (sel) sel.value = srv.id;
+
+  document.getElementById("inpJellyfinName").value = srv.name || "";
+  document.getElementById("inpJellyfinUrl").value = srv.url || "";
+  document.getElementById("inpJellyfinUser").value = srv.username || "";
+  document.getElementById("inpJellyfinPass").value = "";
+  document.getElementById("inpJellyfinToken").value = srv.token || "";
+  const chkEn = document.getElementById("chkJellyfinEnabled");
+  if (chkEn) chkEn.checked = srv.enabled !== false;
+
+  const statusEl = document.getElementById("jellyfinStatusDesc");
+  if (statusEl) {
+    if (srv.token && srv.url) {
+      statusEl.textContent =
+        srv.enabled === false
+          ? `Disabled · Signed in as ${srv.username || "User"}`
+          : `Signed in as ${srv.username || "User"}`;
+    } else {
+      statusEl.textContent = "Not signed in";
+    }
+  }
+}
+
+function syncCurrentFormIntoSettingsServer() {
+  const srv = state.settingsServers.find((s) => s.id === state.selectedSettingsServerId);
+  if (!srv) return;
+  srv.name = document.getElementById("inpJellyfinName")?.value.trim() || "";
+  srv.url = document.getElementById("inpJellyfinUrl")?.value.trim() || "";
+  srv.username = document.getElementById("inpJellyfinUser")?.value.trim() || "";
+  srv.token = document.getElementById("inpJellyfinToken")?.value.trim() || "";
+  const chkEn = document.getElementById("chkJellyfinEnabled");
+  srv.enabled = chkEn ? chkEn.checked : true;
+}
+
+function setSeerrFormExpanded(open) {
+  const body = document.getElementById("seerrFormBody");
+  const btn = document.getElementById("btnToggleSeerrForm");
+  const bar = document.getElementById("seerrPickerBar");
+  if (body) body.hidden = !open;
+  if (bar) bar.classList.toggle("is-collapsed", !open);
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(Boolean(open)));
+    btn.textContent = open ? "Hide Form ▴" : "Sign-In Details ▾";
+  }
+}
+
+function renderSettingsSeerrDropdown() {
+  const sel = document.getElementById("selSeerrServer");
+  if (!sel) return;
+  if (!Array.isArray(state.settingsSeerrServers) || state.settingsSeerrServers.length === 0) {
+    state.settingsSeerrServers = [
+      {
+        id: `seerr_${Date.now()}`,
+        name: "",
+        url: "",
+        apiKey: "",
+        cookie: "",
+        user: "",
+      },
+    ];
+  }
+  if (!state.settingsSeerrServers.some((s) => s.id === state.selectedSettingsSeerrId)) {
+    state.selectedSettingsSeerrId = state.settingsSeerrServers[0].id;
+  }
+
+  sel.innerHTML = "";
+  for (let i = 0; i < state.settingsSeerrServers.length; i++) {
+    const srv = state.settingsSeerrServers[i];
+    const opt = document.createElement("option");
+    opt.value = srv.id;
+    const baseName = getServerDisplayName(srv) || `Seerr ${i + 1}`;
+    const userPart = srv.user ? ` (${srv.user})` : "";
+    const statusTag =
+      srv.cookie && srv.url
+        ? " · Connected"
+        : srv.apiKey && srv.url
+        ? " · API Key"
+        : " · New Sign-In";
+    opt.textContent = `${baseName}${userPart}${statusTag}`;
+    sel.appendChild(opt);
+  }
+  const addOpt = document.createElement("option");
+  addOpt.value = "__add_new__";
+  addOpt.textContent = "+ Add New Sign-In…";
+  sel.appendChild(addOpt);
+
+  sel.value = state.selectedSettingsSeerrId;
+}
+
+function loadSelectedSeerrIntoForm() {
+  const srv =
+    state.settingsSeerrServers.find((s) => s.id === state.selectedSettingsSeerrId) ||
+    state.settingsSeerrServers[0];
+  if (!srv) return;
+  state.selectedSettingsSeerrId = srv.id;
+
+  const sel = document.getElementById("selSeerrServer");
+  if (sel) sel.value = srv.id;
+
+  const inpName = document.getElementById("inpSeerrName");
+  if (inpName) inpName.value = srv.name || "";
+  document.getElementById("inpSeerrUrl").value = srv.url || "";
+  document.getElementById("inpSeerrUser").value = srv.user || "";
+  document.getElementById("inpSeerrPass").value = "";
+  document.getElementById("inpSeerrKey").value = srv.apiKey || "";
+
+  const statusEl = document.getElementById("seerrStatusDesc");
+  if (statusEl) {
+    statusEl.textContent = srv.cookie
+      ? `Signed in as ${srv.user || "User"}`
+      : srv.apiKey && srv.url
+      ? `API Key configured (${srv.url})`
+      : "Not signed in";
+  }
+}
+
+function syncCurrentFormIntoSettingsSeerr() {
+  const srv = state.settingsSeerrServers.find((s) => s.id === state.selectedSettingsSeerrId);
+  if (!srv) return;
+  srv.name = document.getElementById("inpSeerrName")?.value.trim() || "";
+  srv.url = document.getElementById("inpSeerrUrl")?.value.trim() || "";
+  srv.user = document.getElementById("inpSeerrUser")?.value.trim() || "";
+  srv.apiKey = document.getElementById("inpSeerrKey")?.value.trim() || "";
+}
+
 function hydrateSettingsForm(cfg) {
-  document.getElementById("inpJellyfinUrl").value = cfg.servers.jellyfinUrl || "";
-  document.getElementById("inpJellyfinUser").value = cfg.servers.jellyfinUsername || "";
-  document.getElementById("inpJellyfinToken").value = cfg.servers.jellyfinToken || "";
-  document.getElementById("inpSeerrUrl").value = cfg.servers.seerrUrl || "";
-  document.getElementById("inpSeerrUser").value = cfg.servers.seerrUser || cfg.servers.jellyfinUsername || "";
-  document.getElementById("inpSeerrKey").value = cfg.servers.seerrApiKey || "";
+  const rawList = Array.isArray(cfg.servers.jellyfinServers) ? cfg.servers.jellyfinServers : [];
+  state.settingsServers = rawList.map((s) => ({
+    id: s.id || `srv_${Date.now()}`,
+    name: s.name || "",
+    url: s.url || "",
+    token: s.token || "",
+    userId: s.userId || "",
+    username: s.username || "",
+    enabled: s.enabled !== false,
+  }));
+  if (
+    state.settingsServers.length === 0 &&
+    (cfg.servers.jellyfinUrl || cfg.servers.jellyfinToken || cfg.servers.jellyfinUsername)
+  ) {
+    state.settingsServers.push({
+      id: "primary",
+      name: "",
+      url: cfg.servers.jellyfinUrl || "",
+      token: cfg.servers.jellyfinToken || "",
+      userId: cfg.servers.jellyfinUserId || "",
+      username: cfg.servers.jellyfinUsername || "",
+      enabled: true,
+    });
+  }
+  renderSettingsServerDropdown();
+  loadSelectedServerIntoForm();
+  const hasConnectedServer = state.settingsServers.some((s) => s.url && s.token);
+  if (state.jellyfinFormInitialized === undefined) {
+    state.jellyfinFormInitialized = true;
+    setJellyfinFormExpanded(!hasConnectedServer);
+  }
+  syncLibraryServerFilterDropdown();
+
+  const rawSeerr = Array.isArray(cfg.servers.seerrServers) ? cfg.servers.seerrServers : [];
+  state.settingsSeerrServers = rawSeerr.map((s) => ({
+    id: s.id || `seerr_${Date.now()}`,
+    name: s.name || "",
+    url: s.url || "",
+    apiKey: s.apiKey || "",
+    cookie: s.cookie || "",
+    user: s.user || "",
+  }));
+  if (
+    state.settingsSeerrServers.length === 0 &&
+    (cfg.servers.seerrUrl || cfg.servers.seerrApiKey || cfg.servers.seerrCookie || cfg.servers.seerrUser)
+  ) {
+    state.settingsSeerrServers.push({
+      id: "seerr_primary",
+      name: "",
+      url: cfg.servers.seerrUrl || "",
+      apiKey: cfg.servers.seerrApiKey || "",
+      cookie: cfg.servers.seerrCookie || "",
+      user: cfg.servers.seerrUser || "",
+    });
+  }
+  if (
+    cfg.servers.activeSeerrServerId &&
+    state.settingsSeerrServers.some((s) => s.id === cfg.servers.activeSeerrServerId)
+  ) {
+    state.selectedSettingsSeerrId = cfg.servers.activeSeerrServerId;
+  }
+  renderSettingsSeerrDropdown();
+  loadSelectedSeerrIntoForm();
+  const hasConnectedSeerr = state.settingsSeerrServers.some((s) => s.url && (s.cookie || s.apiKey));
+  if (state.seerrFormInitialized === undefined) {
+    state.seerrFormInitialized = true;
+    setSeerrFormExpanded(!hasConnectedSeerr);
+  }
+
   document.getElementById("inpMpvPath").value = cfg.servers.mpvPath || "mpv";
 
   const selLang = document.getElementById("selDefaultAudioLang");
@@ -5703,15 +7117,18 @@ function hydrateSettingsForm(cfg) {
   if (subSwatch) subSwatch.style.setProperty("--swatch", subCol);
   const subHex = document.getElementById("subColorMainHex");
   if (subHex) subHex.textContent = subCol.toUpperCase();
+  const swSubBg = document.getElementById("swSubtitleBgBox");
+  const showSubBg = cfg.ui.subtitleBackgroundBox !== false;
+  if (swSubBg) {
+    swSubBg.classList.toggle("on", showSubBg);
+    swSubBg.setAttribute("aria-checked", String(showSubBg));
+  }
   applySubtitleAppearancePrefs();
 
   const swSync = document.getElementById("swSyncProgress");
   swSync.classList.toggle("on", !!cfg.ui.reportWatchProgress);
   swSync.setAttribute("aria-checked", String(!!cfg.ui.reportWatchProgress));
 
-  document.getElementById("jellyfinStatusDesc").textContent = cfg.servers.jellyfinToken
-    ? `Signed in as ${cfg.servers.jellyfinUsername || "User"}`
-    : "Not signed in";
   document.getElementById("seerrStatusDesc").textContent = cfg.servers.seerrCookie
     ? `Signed in as ${cfg.servers.seerrUser || "User"}`
     : cfg.servers.seerrApiKey
@@ -5720,15 +7137,47 @@ function hydrateSettingsForm(cfg) {
 }
 
 function collectServerForm() {
+  syncCurrentFormIntoSettingsServer();
+  syncCurrentFormIntoSettingsSeerr();
+  const cleanedServers = state.settingsServers
+    .filter((s) => s.url || s.token || s.username || s.name)
+    .map((s) => ({
+      id: s.id,
+      name: s.name || "",
+      url: s.url || "",
+      token: s.token || "",
+      userId: s.userId || "",
+      username: s.username || "",
+      enabled: s.enabled !== false,
+    }));
+  const primary =
+    cleanedServers.find((s) => s.enabled && s.url && s.token) || cleanedServers[0] || {};
+
+  const cleanedSeerr = state.settingsSeerrServers
+    .filter((s) => s.url || s.apiKey || s.cookie || s.user || s.name)
+    .map((s) => ({
+      id: s.id,
+      name: s.name || "",
+      url: s.url || "",
+      apiKey: s.apiKey || "",
+      cookie: s.cookie || "",
+      user: s.user || "",
+    }));
+  const activeSeerr =
+    cleanedSeerr.find((s) => s.id === state.selectedSettingsSeerrId) || cleanedSeerr[0] || {};
+
   return {
-    jellyfinUrl: document.getElementById("inpJellyfinUrl").value.trim(),
-    jellyfinToken: document.getElementById("inpJellyfinToken").value.trim(),
-    jellyfinUserId: state.config?.servers?.jellyfinUserId || "",
-    jellyfinUsername: document.getElementById("inpJellyfinUser").value.trim(),
-    seerrUrl: document.getElementById("inpSeerrUrl").value.trim(),
-    seerrApiKey: document.getElementById("inpSeerrKey").value.trim(),
-    seerrCookie: state.config?.servers?.seerrCookie || "",
-    seerrUser: document.getElementById("inpSeerrUser").value.trim() || state.config?.servers?.seerrUser || "",
+    jellyfinUrl: primary.url || "",
+    jellyfinToken: primary.token || "",
+    jellyfinUserId: primary.userId || "",
+    jellyfinUsername: primary.username || "",
+    jellyfinServers: cleanedServers,
+    seerrUrl: activeSeerr.url || "",
+    seerrApiKey: activeSeerr.apiKey || "",
+    seerrCookie: activeSeerr.cookie || "",
+    seerrUser: activeSeerr.user || "",
+    seerrServers: cleanedSeerr,
+    activeSeerrServerId: activeSeerr.id || "",
     mpvPath: document.getElementById("inpMpvPath").value.trim() || "mpv",
     maxBitrateMbps: state.config?.servers?.maxBitrateMbps || 20,
   };
@@ -5774,11 +7223,65 @@ async function boot() {
     btn.addEventListener("click", () => selectView(btn.dataset.view));
   });
 
-  document.querySelectorAll("#settingsSidebar [data-settings-sec]").forEach((btn) => {
+  const settingsNavBtns = Array.from(
+    document.querySelectorAll("#settingsSidebar [data-settings-sec]")
+  );
+  let settingsSpyLockUntil = 0;
+  let settingsSpyRaf = null;
+
+  const setActiveSettingsBtn = (activeSecId) => {
+    for (const b of settingsNavBtns) {
+      b.classList.toggle("active", b.dataset.settingsSec === activeSecId);
+    }
+  };
+
+  const updateSettingsScrollSpy = () => {
+    settingsSpyRaf = null;
+    if (state.activeView !== "settings") return;
+    if (Date.now() < settingsSpyLockUntil) return;
+    const sc = document.getElementById("mainWorkspace");
+    if (!sc || settingsNavBtns.length === 0) return;
+
+    const pairs = settingsNavBtns
+      .map((btn) => ({ btn, id: btn.dataset.settingsSec, el: document.getElementById(btn.dataset.settingsSec) }))
+      .filter((p) => p.el);
+    if (pairs.length === 0) return;
+
+    // If scrolled to the very bottom, activate the last section
+    if (sc.scrollHeight > sc.clientHeight + 4 && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 10) {
+      setActiveSettingsBtn(pairs[pairs.length - 1].id);
+      return;
+    }
+
+    const scTop = sc.getBoundingClientRect().top;
+    const threshold = scTop + 110;
+    let activeId = pairs[0].id;
+    for (const p of pairs) {
+      const rect = p.el.getBoundingClientRect();
+      if (rect.top <= threshold) {
+        activeId = p.id;
+      } else {
+        break;
+      }
+    }
+    setActiveSettingsBtn(activeId);
+  };
+
+  document.getElementById("mainWorkspace")?.addEventListener(
+    "scroll",
+    () => {
+      if (state.activeView !== "settings") return;
+      if (settingsSpyRaf === null) {
+        settingsSpyRaf = requestAnimationFrame(updateSettingsScrollSpy);
+      }
+    },
+    { passive: true }
+  );
+
+  settingsNavBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("#settingsSidebar [data-settings-sec]").forEach((b) => {
-        b.classList.toggle("active", b === btn);
-      });
+      settingsSpyLockUntil = Date.now() + 500;
+      setActiveSettingsBtn(btn.dataset.settingsSec);
       const target = document.getElementById(btn.dataset.settingsSec);
       const sc = document.getElementById("mainWorkspace");
       if (target && sc) {
@@ -5824,6 +7327,7 @@ async function boot() {
     btn.addEventListener("click", () => {
       document.querySelectorAll("#libraryFilterSeg .ui-seg-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
+      closeCollectionView();
       state.libraryFilter = btn.dataset.filter;
       state.librarySearchResults = null;
       document.getElementById("librarySearchInput").value = "";
@@ -5832,6 +7336,342 @@ async function boot() {
       loadLibraryPage(true);
     });
   });
+
+  document.getElementById("btnBackToCollections")?.addEventListener("click", () => {
+    closeCollectionView();
+    loadLibraryPage(true);
+  });
+
+  // Global Command Palette (Ctrl+K / Cmd+K)
+  (() => {
+    const modal = document.getElementById("cmdPaletteModal");
+    const input = document.getElementById("cmdPaletteInput");
+    const listEl = document.getElementById("cmdPaletteList");
+    if (!modal || !input || !listEl) return;
+
+    let cmdItems = [];
+    let activeIdx = 0;
+    let searchTimer = null;
+    let searchGen = 0;
+
+    const QUICK_ACTIONS = [
+      {
+        id: "act:library",
+        icon: "🎬",
+        title: "Go to Library",
+        sub: "Browse all Jellyfin movies & series",
+        keywords: "library home movies series jellyfin",
+        run: () => {
+          closeCollectionView();
+          selectView("home");
+        },
+      },
+      {
+        id: "act:collections",
+        icon: "📚",
+        title: "Browse Collections (Box Sets)",
+        sub: "View Jellyfin franchises & box sets",
+        keywords: "collections box sets franchises trilogy",
+        run: () => {
+          selectView("home");
+          document.querySelector('#libraryFilterSeg .ui-seg-btn[data-filter="collection"]')?.click();
+        },
+      },
+      {
+        id: "act:discover",
+        icon: "✨",
+        title: "Go to Discover",
+        sub: "Trending, popular & upcoming on Seerr",
+        keywords: "discover trending upcoming seerr",
+        run: () => selectView("discover"),
+      },
+      {
+        id: "act:roulette",
+        icon: "🎲",
+        title: "Spin Movie Roulette",
+        sub: "Pick a random movie in Find a Movie",
+        keywords: "find a movie roulette random spin surprise",
+        run: () => {
+          selectView("finder");
+          setTimeout(() => document.getElementById("btnCinemaSpin")?.click(), 80);
+        },
+      },
+      {
+        id: "act:stubs",
+        icon: "🎟",
+        title: "Open Ticket Stubs",
+        sub: "View your Velvet Premiere movie scrapbook",
+        keywords: "ticket stubs scrapbook history watched",
+        run: () => {
+          selectView("stubs");
+          renderTicketStubs();
+        },
+      },
+      {
+        id: "act:requests",
+        icon: "📥",
+        title: "Go to Requests",
+        sub: "Check Seerr request status",
+        keywords: "requests pending approved seerr",
+        run: () => selectView("requests"),
+      },
+      {
+        id: "act:player",
+        icon: "▶",
+        title: "Go to Player",
+        sub: "Return to active video playback",
+        keywords: "player video watch cinema",
+        run: () => selectView("player"),
+      },
+      {
+        id: "act:settings",
+        icon: "⚙",
+        title: "Open Settings",
+        sub: "Manage Jellyfin & Seerr servers, cinema & shortcuts",
+        keywords: "settings servers jellyfin seerr shortcuts",
+        run: () => selectView("settings"),
+      },
+      {
+        id: "act:compact",
+        icon: "🗗",
+        title: "Toggle Compact Mini Player",
+        sub: "Switch between full window and compact mini player",
+        keywords: "compact mini player pip window",
+        run: () => setWindowMode(state.windowMode === "compact" ? "full" : "compact"),
+      },
+      {
+        id: "act:pin",
+        icon: "📌",
+        title: "Toggle Always on Top",
+        sub: "Pin or unpin FinSeerr above other windows",
+        keywords: "pin always on top float",
+        run: () => togglePin(),
+      },
+    ];
+
+    const closePalette = () => {
+      modal.hidden = true;
+      clearTimeout(searchTimer);
+    };
+
+    const highlightActive = () => {
+      const rows = listEl.querySelectorAll(".fs-cmdk-row");
+      rows.forEach((r, idx) => {
+        const on = idx === activeIdx;
+        r.classList.toggle("is-active", on);
+        if (on) r.scrollIntoView({ block: "nearest" });
+      });
+    };
+
+    const runItem = (entry, directPlay = false) => {
+      if (!entry) return;
+      closePalette();
+      if (directPlay && entry.play) {
+        entry.play();
+      } else if (entry.run) {
+        entry.run();
+      }
+    };
+
+    const renderList = (groups) => {
+      listEl.innerHTML = "";
+      cmdItems = [];
+      for (const grp of groups) {
+        if (!grp.items || grp.items.length === 0) continue;
+        const lbl = document.createElement("div");
+        lbl.className = "fs-cmdk-group-label";
+        lbl.textContent = grp.label;
+        listEl.appendChild(lbl);
+
+        for (const it of grp.items) {
+          const idx = cmdItems.length;
+          cmdItems.push(it);
+          const row = document.createElement("button");
+          row.type = "button";
+          row.className = `fs-cmdk-row${idx === activeIdx ? " is-active" : ""}`;
+          row.setAttribute("role", "option");
+
+          const mediaVisual = it.posterUrl
+            ? `<img class="fs-cmdk-thumb" src="${esc(it.posterUrl)}" alt="" />`
+            : `<span class="fs-cmdk-icon-badge">${esc(it.icon || "🎬")}</span>`;
+
+          const badgeHtml = it.badge
+            ? `<span class="fs-badge ${it.badgeCls || ""}">${esc(it.badge)}</span>`
+            : "";
+
+          row.innerHTML = `
+            ${mediaVisual}
+            <div class="fs-cmdk-text">
+              <div class="fs-cmdk-title">${esc(it.title)}</div>
+              <div class="fs-cmdk-sub">${esc(it.sub || "")}</div>
+            </div>
+            <div class="fs-cmdk-actions">${badgeHtml}</div>
+          `;
+          row.addEventListener("pointerenter", () => {
+            activeIdx = idx;
+            highlightActive();
+          });
+          row.addEventListener("click", (ev) => runItem(it, ev.ctrlKey || ev.metaKey));
+          listEl.appendChild(row);
+        }
+      }
+      if (cmdItems.length === 0) {
+        listEl.innerHTML = `<div class="fs-empty-hint" style="padding:20px;">No matching commands or titles.</div>`;
+      } else {
+        activeIdx = Math.min(activeIdx, cmdItems.length - 1);
+        highlightActive();
+      }
+    };
+
+    const updatePalette = () => {
+      const q = input.value.trim();
+      const ql = q.toLowerCase();
+      activeIdx = 0;
+
+      const matchedActions = QUICK_ACTIONS.filter(
+        (a) =>
+          !ql ||
+          a.title.toLowerCase().includes(ql) ||
+          a.sub.toLowerCase().includes(ql) ||
+          a.keywords.includes(ql)
+      );
+
+      if (q.length < 2) {
+        renderList([{ label: "Quick Actions", items: matchedActions }]);
+        return;
+      }
+
+      renderList([
+        { label: "Searching all servers…", items: [] },
+        { label: "Quick Actions", items: matchedActions.slice(0, 4) },
+      ]);
+
+      clearTimeout(searchTimer);
+      const gen = ++searchGen;
+      searchTimer = setTimeout(async () => {
+        const [jfRes, seerrRes] = await Promise.allSettled([
+          state.jellyfinConnected
+            ? invoke("jellyfin_search", { query: q, serverFilter: null })
+            : Promise.resolve([]),
+          state.seerrConnected ? invoke("seerr_search", { query: q }) : Promise.resolve([]),
+        ]);
+        if (gen !== searchGen || modal.hidden) return;
+
+        const jfItems = jfRes.status === "fulfilled" && Array.isArray(jfRes.value) ? jfRes.value : [];
+        const seerrItems =
+          seerrRes.status === "fulfilled" && Array.isArray(seerrRes.value) ? seerrRes.value : [];
+
+        const seenTmdb = new Set();
+        const jfEntries = jfItems.slice(0, 8).map((m) => {
+          if (m.tmdbId) seenTmdb.add(`${m.mediaType}:${m.tmdbId}`);
+          const multiCount = Array.isArray(m.sources) ? m.sources.length : 1;
+          const sub = [
+            m.year || m.subtitle,
+            m.mediaType === "tv" ? "Series" : "Movie",
+            multiCount >= 2 ? `${multiCount} servers` : m.serverName || "Jellyfin",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          const fullItem = { ...m, source: "jellyfin", key: `jf:${m.id}` };
+          return {
+            title: m.title,
+            sub,
+            posterUrl: m.posterUrl,
+            badge: "In Library",
+            badgeCls: "ok",
+            run: () => openMediaDetail(fullItem),
+            play: () =>
+              playJellyfinItem(resolveJellyfinId(fullItem) || m.id, {
+                mediaType: m.mediaType,
+                title: m.title,
+                year: m.year,
+                tmdbId: m.tmdbId,
+                posterUrl: m.posterUrl,
+                sources: resolveJellyfinSources(fullItem),
+                serverId: m.serverId,
+              }),
+          };
+        });
+
+        const seerrEntries = seerrItems
+          .filter((s) => !s.tmdbId || !seenTmdb.has(`${s.mediaType}:${s.tmdbId}`))
+          .slice(0, 6)
+          .map((s) => {
+            const fullItem = { ...s, source: "seerr", key: `tmdb:${s.mediaType}:${s.tmdbId}` };
+            const jfId = resolveJellyfinId(fullItem);
+            return {
+              title: s.title,
+              sub: [s.year, s.mediaType === "tv" ? "Series" : "Movie", "Seerr Discover"]
+                .filter(Boolean)
+                .join(" · "),
+              posterUrl: s.posterUrl,
+              badge: jfId ? "In Library" : "Request",
+              badgeCls: jfId ? "ok" : "purple",
+              run: () => openMediaDetail(fullItem),
+              play: jfId
+                ? () =>
+                    playJellyfinItem(jfId, {
+                      mediaType: s.mediaType,
+                      title: s.title,
+                      year: s.year ? Number(s.year) : undefined,
+                      tmdbId: s.tmdbId,
+                      posterUrl: s.posterUrl,
+                    })
+                : null,
+            };
+          });
+
+        activeIdx = 0;
+        renderList([
+          { label: "Jellyfin Library", items: jfEntries },
+          { label: "Seerr Discover", items: seerrEntries },
+          { label: "Quick Actions", items: matchedActions.slice(0, 4) },
+        ]);
+      }, 210);
+    };
+
+    const openPalette = () => {
+      modal.hidden = false;
+      input.value = "";
+      updatePalette();
+      requestAnimationFrame(() => input.focus());
+    };
+
+    input.addEventListener("input", updatePalette);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (cmdItems.length > 0) {
+          activeIdx = (activeIdx + 1) % cmdItems.length;
+          highlightActive();
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (cmdItems.length > 0) {
+          activeIdx = (activeIdx - 1 + cmdItems.length) % cmdItems.length;
+          highlightActive();
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        runItem(cmdItems[activeIdx], e.ctrlKey || e.metaKey);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closePalette();
+      }
+    });
+
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closePalette();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (modal.hidden) openPalette();
+        else closePalette();
+      }
+    });
+  })();
 
   document.querySelectorAll("#discoverCatSeg .ui-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -6051,7 +7891,10 @@ async function boot() {
     if (q.length >= 2 && state.jellyfinConnected) {
       libDebounce = setTimeout(async () => {
         try {
-          const items = await invoke("jellyfin_search", { query: q });
+          const items = await invoke("jellyfin_search", {
+            query: q,
+            serverFilter: state.libraryServerFilter !== "all" ? state.libraryServerFilter : null,
+          });
           if (libInput.value.trim() === q) {
             state.librarySearchResults = items;
             renderFullPosterGrid(document.getElementById("libraryGrid"), items, "jellyfin");
@@ -6524,11 +8367,7 @@ async function boot() {
 
       // Keep companion M4A audio in frame-accurate lockstep during 1080p trailer streams
       if (state.companionAudioActive && trailerAudioEl) {
-        if (evName === "loadeddata" || evName === "seeked" || evName === "playing" || evName === "pause") {
-        sampleAmbilightFrame(true);
-      }
-
-      if (evName === "play" || evName === "playing") {
+        if (evName === "play" || evName === "playing") {
           if (Math.abs((trailerAudioEl.currentTime || 0) - (videoEl.currentTime || 0)) > 0.14) {
             trailerAudioEl.currentTime = videoEl.currentTime || 0;
           }
@@ -6542,6 +8381,11 @@ async function boot() {
 
       if (evName === "loadeddata" || evName === "seeked" || evName === "playing" || evName === "pause") {
         sampleAmbilightFrame(true);
+      }
+      if (evName === "play" || evName === "playing") {
+        ensureAmbilightLoop();
+      } else if (evName === "pause" || evName === "ended") {
+        stopAmbilightLoop();
       }
 
       if (evName === "play" || evName === "playing") {
@@ -6612,20 +8456,113 @@ async function boot() {
     }
   }, 10000);
 
-  // Settings Actions
+  // Library Server Filter Dropdown
+  const selLibSrv = document.getElementById("selLibraryServer");
+  if (selLibSrv) {
+    selLibSrv.addEventListener("change", async (e) => {
+      state.libraryServerFilter = e.currentTarget.value || "all";
+      const q = (state.libraryQuery || "").trim();
+      if (q.length >= 2 && state.jellyfinConnected) {
+        try {
+          const items = await invoke("jellyfin_search", {
+            query: q,
+            serverFilter: state.libraryServerFilter !== "all" ? state.libraryServerFilter : null,
+          });
+          state.librarySearchResults = items;
+          renderFullPosterGrid(document.getElementById("libraryGrid"), items, "jellyfin");
+          document.getElementById("libraryCountTag").textContent = `${items.length} matches`;
+          refreshHumanScroll();
+        } catch (_) {}
+      } else {
+        await loadLibraryPage(true);
+      }
+    });
+  }
+
+  // Settings Multi-Server Dropdown & Actions
+  document.getElementById("selJellyfinServer")?.addEventListener("change", (e) => {
+    const val = e.currentTarget.value;
+    syncCurrentFormIntoSettingsServer();
+    if (val === "__add_new__") {
+      const newId = `srv_${Date.now()}`;
+      state.settingsServers.push({
+        id: newId,
+        name: "",
+        url: "",
+        token: "",
+        userId: "",
+        username: "",
+        enabled: true,
+      });
+      state.selectedSettingsServerId = newId;
+      renderSettingsServerDropdown();
+      loadSelectedServerIntoForm();
+      setJellyfinFormExpanded(true);
+      document.getElementById("inpJellyfinName")?.focus();
+      return;
+    }
+    state.selectedSettingsServerId = val;
+    renderSettingsServerDropdown();
+    loadSelectedServerIntoForm();
+  });
+
+  document.getElementById("btnToggleJellyfinForm")?.addEventListener("click", () => {
+    const body = document.getElementById("jellyfinFormBody");
+    setJellyfinFormExpanded(Boolean(body?.hidden));
+  });
+
+  document.getElementById("btnRemoveJellyfinServer")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    runButtonAction(
+      btn,
+      async () => {
+        const curId = state.selectedSettingsServerId;
+        const removed = state.settingsServers.find((s) => s.id === curId);
+        state.settingsServers = state.settingsServers.filter((s) => s.id !== curId);
+        state.selectedSettingsServerId = state.settingsServers[0]?.id || null;
+        renderSettingsServerDropdown();
+        loadSelectedServerIntoForm();
+        state.config = await invoke("save_server_config", { servers: collectServerForm() });
+        hydrateSettingsForm(state.config);
+        showToast(
+          removed?.name || removed?.url
+            ? `Removed ${getServerDisplayName(removed)}`
+            : "Cleared server entry",
+          "ok"
+        );
+        await loadJellyfinHome();
+      },
+      { pendingLabel: "Removing…", okLabel: "Removed ✓" }
+    );
+  });
+
   document.getElementById("btnSignInJellyfin").addEventListener("click", (e) => {
     const btn = e.currentTarget;
     runButtonAction(
       btn,
       async () => {
+        syncCurrentFormIntoSettingsServer();
+        const name = document.getElementById("inpJellyfinName").value.trim();
         const url = document.getElementById("inpJellyfinUrl").value.trim();
         const username = document.getElementById("inpJellyfinUser").value.trim();
         const password = document.getElementById("inpJellyfinPass").value;
-        const res = await invoke("jellyfin_sign_in", { url, username, password });
+        const serverId = state.selectedSettingsServerId;
+        const res = await invoke("jellyfin_sign_in", {
+          url,
+          username,
+          password,
+          serverId,
+          name: name || null,
+        });
         document.getElementById("inpJellyfinToken").value = res.accessToken;
         document.getElementById("inpJellyfinPass").value = "";
-        document.getElementById("jellyfinStatusDesc").textContent = `Connected to ${res.serverName} as ${res.username}`;
         state.config = await invoke("get_app_config");
+        const matched = (state.config.servers.jellyfinServers || []).find(
+          (s) => s.id === serverId || (s.url && s.url === url.replace(/\/+$/, "") && s.username === res.username)
+        );
+        if (matched) state.selectedSettingsServerId = matched.id;
+        hydrateSettingsForm(state.config);
+        document.getElementById("jellyfinStatusDesc").textContent = `Connected to ${res.serverName} as ${res.username}`;
         showToast(`Signed in to ${res.serverName}`, "ok");
         await loadJellyfinHome();
       },
@@ -6638,12 +8575,106 @@ async function boot() {
     runButtonAction(
       btn,
       async () => {
-        await invoke("save_server_config", { servers: collectServerForm() });
-        const st = await invoke("jellyfin_test");
+        syncCurrentFormIntoSettingsServer();
+        const url = document.getElementById("inpJellyfinUrl").value.trim();
+        const token = document.getElementById("inpJellyfinToken").value.trim();
+        const username = document.getElementById("inpJellyfinUser").value.trim();
+        const st = await invoke("jellyfin_test", {
+          serverId: state.selectedSettingsServerId,
+          url: url || null,
+          token: token || null,
+          username: username || null,
+        });
+        const nameInp = document.getElementById("inpJellyfinName");
+        if (nameInp && !nameInp.value.trim() && st.serverName) {
+          nameInp.value = st.serverName;
+          syncCurrentFormIntoSettingsServer();
+          renderSettingsServerDropdown();
+        }
         document.getElementById("jellyfinStatusDesc").textContent = `${st.serverName} v${st.version}`;
         showToast(`Jellyfin OK: ${st.serverName}`, "ok");
       },
       { pendingLabel: "Testing…", okLabel: "Online ✓" }
+    );
+  });
+
+  document.getElementById("btnSaveJellyfinServer")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    runButtonAction(
+      btn,
+      async () => {
+        state.config = await invoke("save_server_config", { servers: collectServerForm() });
+        hydrateSettingsForm(state.config);
+        showToast("Jellyfin servers saved", "ok");
+        await loadJellyfinHome();
+      },
+      { pendingLabel: "Saving…", okLabel: "Saved ✓" }
+    );
+  });
+
+  // Seerr Multi-Server Dropdown & Actions
+  document.getElementById("selSeerrServer")?.addEventListener("change", async (e) => {
+    const val = e.currentTarget.value;
+    syncCurrentFormIntoSettingsSeerr();
+    if (val === "__add_new__") {
+      const newId = `seerr_${Date.now()}`;
+      state.settingsSeerrServers.push({
+        id: newId,
+        name: "",
+        url: "",
+        apiKey: "",
+        cookie: "",
+        user: "",
+      });
+      state.selectedSettingsSeerrId = newId;
+      renderSettingsSeerrDropdown();
+      loadSelectedSeerrIntoForm();
+      setSeerrFormExpanded(true);
+      document.getElementById("inpSeerrName")?.focus();
+      return;
+    }
+    state.selectedSettingsSeerrId = val;
+    renderSettingsSeerrDropdown();
+    loadSelectedSeerrIntoForm();
+    // Persist the switched active Seerr server and refresh Discover/Requests if configured
+    const chosen = state.settingsSeerrServers.find((s) => s.id === val);
+    if (chosen && chosen.url && (chosen.cookie || chosen.apiKey)) {
+      try {
+        state.config = await invoke("save_server_config", { servers: collectServerForm() });
+        hydrateSettingsForm(state.config);
+        showToast(`Switched Seerr to ${getServerDisplayName(chosen)}`, "ok");
+        await Promise.allSettled([loadDiscover(true), loadRequests(true)]);
+      } catch (_) {}
+    }
+  });
+
+  document.getElementById("btnToggleSeerrForm")?.addEventListener("click", () => {
+    const body = document.getElementById("seerrFormBody");
+    setSeerrFormExpanded(Boolean(body?.hidden));
+  });
+
+  document.getElementById("btnRemoveSeerrServer")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    runButtonAction(
+      btn,
+      async () => {
+        const curId = state.selectedSettingsSeerrId;
+        const removed = state.settingsSeerrServers.find((s) => s.id === curId);
+        state.settingsSeerrServers = state.settingsSeerrServers.filter((s) => s.id !== curId);
+        state.selectedSettingsSeerrId = state.settingsSeerrServers[0]?.id || null;
+        renderSettingsSeerrDropdown();
+        loadSelectedSeerrIntoForm();
+        state.config = await invoke("save_server_config", { servers: collectServerForm() });
+        hydrateSettingsForm(state.config);
+        showToast(
+          removed?.name || removed?.url
+            ? `Removed ${getServerDisplayName(removed)}`
+            : "Cleared Seerr entry",
+          "ok"
+        );
+        await Promise.allSettled([loadDiscover(true), loadRequests(true)]);
+      },
+      { pendingLabel: "Removing…", okLabel: "Removed ✓" }
     );
   });
 
@@ -6652,15 +8683,28 @@ async function boot() {
     runButtonAction(
       btn,
       async () => {
+        syncCurrentFormIntoSettingsSeerr();
+        const name = document.getElementById("inpSeerrName")?.value.trim() || "";
         const url = document.getElementById("inpSeerrUrl").value.trim();
         const username =
           document.getElementById("inpSeerrUser").value.trim() ||
           document.getElementById("inpJellyfinUser").value.trim();
         const password = document.getElementById("inpSeerrPass").value;
-        const res = await invoke("seerr_sign_in", { url, username, password });
+        const serverId = state.selectedSettingsSeerrId;
+        const res = await invoke("seerr_sign_in", {
+          url,
+          username,
+          password,
+          serverId,
+          name: name || null,
+        });
         document.getElementById("inpSeerrPass").value = "";
-        document.getElementById("seerrStatusDesc").textContent = `Signed in as ${res.displayName}`;
         state.config = await invoke("get_app_config");
+        if (state.config.servers.activeSeerrServerId) {
+          state.selectedSettingsSeerrId = state.config.servers.activeSeerrServerId;
+        }
+        hydrateSettingsForm(state.config);
+        document.getElementById("seerrStatusDesc").textContent = `Signed in as ${res.displayName}`;
         state.seerrConnected = true;
         updateTopbarTelemetry();
         showToast(`Signed in to Seerr as ${res.displayName}`, "ok");
@@ -6892,6 +8936,17 @@ async function boot() {
   inpSubColor?.addEventListener("change", () => commitSubColor(inpSubColor.value));
   document.querySelectorAll("[data-sub-preset]").forEach((btn) => {
     btn.addEventListener("click", () => commitSubColor(btn.dataset.subPreset));
+  });
+
+  document.getElementById("swSubtitleBgBox")?.addEventListener("click", (e) => {
+    const sw = e.currentTarget;
+    const on = sw.classList.toggle("on");
+    sw.setAttribute("aria-checked", String(on));
+    if (state.config) {
+      state.config.ui.subtitleBackgroundBox = on;
+      applySubtitleAppearancePrefs();
+      invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+    }
   });
 
   // Persist MPV executable path edits directly from Settings too

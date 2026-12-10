@@ -7,8 +7,8 @@ mod trailers;
 mod updater;
 
 use config::{
-    load_config, normalize_base_url, save_config_atomic, AppConfig, ServerConfig, UiPrefs,
-    WindowBounds, CONFIG_SAVE_GEN, LAYOUT_SAVE_GEN,
+    load_config, normalize_base_url, save_config_atomic, AppConfig, JellyfinServer, SeerrServer,
+    ServerConfig, UiPrefs, WindowBounds, CONFIG_SAVE_GEN, LAYOUT_SAVE_GEN,
 };
 use desktop_window::{
     current_window_mode_str, emit_window_state_if_changed, get_system_accent,
@@ -85,10 +85,14 @@ async fn save_server_config(
     servers: ServerConfig,
 ) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().await;
+    cfg.servers.jellyfin_servers = servers.jellyfin_servers;
     cfg.servers.jellyfin_url = normalize_base_url(&servers.jellyfin_url);
     cfg.servers.jellyfin_token = servers.jellyfin_token.trim().to_string();
     cfg.servers.jellyfin_user_id = servers.jellyfin_user_id.trim().to_string();
     cfg.servers.jellyfin_username = servers.jellyfin_username.trim().to_string();
+    cfg.servers.normalize_jellyfin_servers();
+    cfg.servers.seerr_servers = servers.seerr_servers;
+    cfg.servers.active_seerr_server_id = servers.active_seerr_server_id.trim().to_string();
     cfg.servers.seerr_url = normalize_base_url(&servers.seerr_url);
     cfg.servers.seerr_api_key = servers.seerr_api_key.trim().to_string();
     if !servers.seerr_cookie.trim().is_empty() {
@@ -97,6 +101,7 @@ async fn save_server_config(
     if !servers.seerr_user.trim().is_empty() {
         cfg.servers.seerr_user = servers.seerr_user.trim().to_string();
     }
+    cfg.servers.normalize_seerr_servers();
     cfg.servers.mpv_path = if servers.mpv_path.trim().is_empty() {
         "mpv".to_string()
     } else {
@@ -143,6 +148,7 @@ async fn update_ui_prefs(
     } else {
         prefs.subtitle_color.trim().to_string()
     };
+    cfg.ui.subtitle_background_box = prefs.subtitle_background_box;
     cfg.ui.watchlist = prefs.watchlist;
     cfg.ui.ticket_stubs = prefs.ticket_stubs;
     let out = cfg.ui.clone();
@@ -297,13 +303,68 @@ async fn jellyfin_sign_in(
     url: String,
     username: String,
     password: String,
+    server_id: Option<String>,
+    name: Option<String>,
 ) -> Result<jellyfin::JellyfinAuthResult, String> {
     let res = jellyfin::authenticate_by_name(&state.http, &url, &username, &password).await?;
+    let norm_url = normalize_base_url(&url);
+    let chosen_name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&res.server_name)
+        .to_string();
+
     let mut cfg = state.config.lock().await;
-    cfg.servers.jellyfin_url = normalize_base_url(&url);
-    cfg.servers.jellyfin_token = res.access_token.clone();
-    cfg.servers.jellyfin_user_id = res.user_id.clone();
-    cfg.servers.jellyfin_username = res.username.clone();
+    cfg.servers.normalize_jellyfin_servers();
+
+    let target_idx = server_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|sid| cfg.servers.jellyfin_servers.iter().position(|s| s.id == sid))
+        .or_else(|| {
+            cfg.servers
+                .jellyfin_servers
+                .iter()
+                .position(|s| normalize_base_url(&s.url) == norm_url && s.username.eq_ignore_ascii_case(&res.username))
+        });
+
+    if let Some(idx) = target_idx {
+        let srv = &mut cfg.servers.jellyfin_servers[idx];
+        srv.url = norm_url;
+        srv.token = res.access_token.clone();
+        srv.user_id = res.user_id.clone();
+        srv.username = res.username.clone();
+        if srv.name.trim().is_empty() || name.is_some() {
+            srv.name = chosen_name;
+        }
+        srv.enabled = true;
+    } else {
+        let sid = server_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(1);
+                format!("srv_{ts}")
+            });
+        cfg.servers.jellyfin_servers.push(JellyfinServer {
+            id: sid,
+            name: chosen_name,
+            url: norm_url,
+            token: res.access_token.clone(),
+            user_id: res.user_id.clone(),
+            username: res.username.clone(),
+            enabled: true,
+        });
+    }
+    cfg.servers.normalize_jellyfin_servers();
+
     let snap = cfg.clone();
     drop(cfg);
     save_config_atomic(&app, &snap)?;
@@ -311,9 +372,27 @@ async fn jellyfin_sign_in(
 }
 
 #[tauri::command]
-async fn jellyfin_test(state: State<'_, AppState>) -> Result<jellyfin::JellyfinStatus, String> {
+async fn jellyfin_test(
+    state: State<'_, AppState>,
+    server_id: Option<String>,
+    url: Option<String>,
+    token: Option<String>,
+    username: Option<String>,
+) -> Result<jellyfin::JellyfinStatus, String> {
+    if let (Some(u), Some(t)) = (
+        url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        return jellyfin::test_server_connection(
+            &state.http,
+            u,
+            t,
+            username.as_deref().unwrap_or(""),
+        )
+        .await;
+    }
     let servers = state.config.lock().await.servers.clone();
-    jellyfin::test_connection(&state.http, &servers).await
+    jellyfin::test_connection(&state.http, &servers, server_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -323,6 +402,7 @@ async fn jellyfin_home(state: State<'_, AppState>) -> Result<jellyfin::JellyfinH
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn jellyfin_library_page(
     state: State<'_, AppState>,
     media_filter: String,
@@ -331,6 +411,7 @@ async fn jellyfin_library_page(
     genres: Option<Vec<String>>,
     sort_by: Option<String>,
     unwatched_only: Option<bool>,
+    server_filter: Option<String>,
 ) -> Result<jellyfin::PaginatedMedia, String> {
     let servers = state.config.lock().await.servers.clone();
     jellyfin::get_library_page(
@@ -342,6 +423,7 @@ async fn jellyfin_library_page(
         genres.as_deref(),
         sort_by.as_deref(),
         unwatched_only.unwrap_or(false),
+        server_filter.as_deref(),
     )
     .await
 }
@@ -350,33 +432,38 @@ async fn jellyfin_library_page(
 async fn jellyfin_item_detail(
     state: State<'_, AppState>,
     item_id: String,
+    server_id: Option<String>,
 ) -> Result<jellyfin::JellyfinItemDetail, String> {
     let servers = state.config.lock().await.servers.clone();
-    jellyfin::get_item_detail(&state.http, &servers, &item_id).await
+    jellyfin::get_item_detail(&state.http, &servers, &item_id, server_id.as_deref()).await
 }
 
 #[tauri::command]
 async fn jellyfin_search(
     state: State<'_, AppState>,
     query: String,
+    server_filter: Option<String>,
 ) -> Result<Vec<jellyfin::MediaItem>, String> {
     let servers = state.config.lock().await.servers.clone();
-    jellyfin::search_items(&state.http, &servers, &query).await
+    jellyfin::search_items(&state.http, &servers, &query, server_filter.as_deref()).await
 }
 
 #[tauri::command]
 async fn jellyfin_episodes(
     state: State<'_, AppState>,
     series_id: String,
+    server_id: Option<String>,
 ) -> Result<Vec<jellyfin::MediaItem>, String> {
     let servers = state.config.lock().await.servers.clone();
-    jellyfin::get_series_episodes(&state.http, &servers, &series_id).await
+    jellyfin::get_series_episodes(&state.http, &servers, &series_id, server_id.as_deref()).await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn jellyfin_playback_info(
     state: State<'_, AppState>,
     item_id: String,
+    server_id: Option<String>,
     max_bitrate_bps: Option<u64>,
     audio_stream_index: Option<u32>,
     burn_subtitle_index: Option<u32>,
@@ -390,6 +477,7 @@ async fn jellyfin_playback_info(
         &state.http,
         &servers,
         &item_id,
+        server_id.as_deref(),
         max_bitrate_bps,
         audio_stream_index,
         burn_subtitle_index,
@@ -405,6 +493,7 @@ async fn jellyfin_fetch_subtitle_vtt(
     item_id: String,
     media_source_id: String,
     subtitle_index: u32,
+    server_id: Option<String>,
 ) -> Result<String, String> {
     let servers = state.config.lock().await.servers.clone();
     jellyfin::fetch_subtitle_vtt(
@@ -413,6 +502,7 @@ async fn jellyfin_fetch_subtitle_vtt(
         &item_id,
         &media_source_id,
         subtitle_index,
+        server_id.as_deref(),
     )
     .await
 }
@@ -421,19 +511,25 @@ async fn jellyfin_fetch_subtitle_vtt(
 async fn jellyfin_stop_encoding(
     state: State<'_, AppState>,
     play_session_id: String,
+    server_id: Option<String>,
 ) -> Result<(), String> {
     let servers = state.config.lock().await.servers.clone();
-    jellyfin::stop_active_encoding(&state.http, &servers, &play_session_id).await
+    jellyfin::stop_active_encoding(&state.http, &servers, &play_session_id, server_id.as_deref())
+        .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn jellyfin_report_progress(
     state: State<'_, AppState>,
     item_id: String,
     media_source_id: String,
+    play_session_id: Option<String>,
+    is_hls: Option<bool>,
     position_seconds: f64,
     is_paused: bool,
     event: String,
+    server_id: Option<String>,
 ) -> Result<(), String> {
     let (servers, report) = {
         let cfg = state.config.lock().await;
@@ -447,9 +543,68 @@ async fn jellyfin_report_progress(
         &servers,
         &item_id,
         &media_source_id,
+        play_session_id.as_deref(),
+        is_hls.unwrap_or(false),
         position_seconds,
         is_paused,
         &event,
+        server_id.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn jellyfin_source_specs(
+    state: State<'_, AppState>,
+    sources: Vec<jellyfin::SourceSpecQuery>,
+) -> Result<Vec<jellyfin::MediaSourceSpec>, String> {
+    let servers = state.config.lock().await.servers.clone();
+    Ok(jellyfin::get_source_specs(&state.http, &servers, sources).await)
+}
+
+#[tauri::command]
+async fn jellyfin_collection_items(
+    state: State<'_, AppState>,
+    collection_id: String,
+    server_id: Option<String>,
+) -> Result<Vec<jellyfin::MediaItem>, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::get_collection_items(&state.http, &servers, &collection_id, server_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn jellyfin_search_remote_subtitles(
+    state: State<'_, AppState>,
+    item_id: String,
+    language: String,
+    server_id: Option<String>,
+) -> Result<Vec<jellyfin::RemoteSubtitleOption>, String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::search_remote_subtitles(
+        &state.http,
+        &servers,
+        &item_id,
+        &language,
+        server_id.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn jellyfin_download_remote_subtitle(
+    state: State<'_, AppState>,
+    item_id: String,
+    subtitle_id: String,
+    server_id: Option<String>,
+) -> Result<(), String> {
+    let servers = state.config.lock().await.servers.clone();
+    jellyfin::download_remote_subtitle(
+        &state.http,
+        &servers,
+        &item_id,
+        &subtitle_id,
+        server_id.as_deref(),
     )
     .await
 }
@@ -524,12 +679,68 @@ async fn seerr_sign_in(
     url: String,
     username: String,
     password: String,
+    server_id: Option<String>,
+    name: Option<String>,
 ) -> Result<seerr::SeerrAuthResult, String> {
     let res = seerr::sign_in(&state.http, &url, &username, &password).await?;
+    let norm_url = normalize_base_url(&url);
+    let chosen_name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+
     let mut cfg = state.config.lock().await;
-    cfg.servers.seerr_url = normalize_base_url(&url);
-    cfg.servers.seerr_cookie = res.cookie.clone();
-    cfg.servers.seerr_user = res.display_name.clone();
+    cfg.servers.normalize_seerr_servers();
+
+    let target_idx = server_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|sid| cfg.servers.seerr_servers.iter().position(|s| s.id == sid))
+        .or_else(|| {
+            cfg.servers
+                .seerr_servers
+                .iter()
+                .position(|s| normalize_base_url(&s.url) == norm_url && s.user.eq_ignore_ascii_case(&res.display_name))
+        });
+
+    let active_id = if let Some(idx) = target_idx {
+        let srv = &mut cfg.servers.seerr_servers[idx];
+        srv.url = norm_url;
+        srv.cookie = res.cookie.clone();
+        srv.user = res.display_name.clone();
+        if !chosen_name.is_empty() {
+            srv.name = chosen_name;
+        }
+        srv.id.clone()
+    } else {
+        let sid = server_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(1);
+                format!("seerr_{ts}")
+            });
+        cfg.servers.seerr_servers.push(SeerrServer {
+            id: sid.clone(),
+            name: chosen_name,
+            url: norm_url,
+            api_key: String::new(),
+            cookie: res.cookie.clone(),
+            user: res.display_name.clone(),
+        });
+        sid
+    };
+
+    cfg.servers.active_seerr_server_id = active_id;
+    cfg.servers.normalize_seerr_servers();
     let snap = cfg.clone();
     drop(cfg);
     save_config_atomic(&app, &snap)?;
@@ -669,6 +880,7 @@ async fn seerr_requests(
 async fn get_cinema_trailers(
     state: State<'_, AppState>,
     item_id: Option<String>,
+    server_id: Option<String>,
     tmdb_id: Option<u64>,
     year: Option<u32>,
 ) -> Result<Vec<seerr::CinemaTrailerItem>, String> {
@@ -678,8 +890,13 @@ async fn get_cinema_trailers(
     let mut resolved_year = year.unwrap_or(0);
     let mut resolved_tmdb = tmdb_id;
     if (resolved_year == 0 || resolved_tmdb.is_none()) && item_id.is_some() {
-        if let Ok(detail) =
-            jellyfin::get_item_detail(&state.http, &servers, item_id.as_deref().unwrap_or("")).await
+        if let Ok(detail) = jellyfin::get_item_detail(
+            &state.http,
+            &servers,
+            item_id.as_deref().unwrap_or(""),
+            server_id.as_deref(),
+        )
+        .await
         {
             if resolved_year == 0 {
                 resolved_year = detail.item.year.unwrap_or(0);
@@ -852,8 +1069,17 @@ async fn seerr_request_media(
     media_type: String,
     tmdb_id: u64,
     is_4k: bool,
+    server_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let mut servers = state.config.lock().await.servers.clone();
+    if let Some(sid) = server_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(target) = servers.seerr_servers.iter().find(|s| s.id == sid).cloned() {
+            servers.seerr_url = target.url;
+            servers.seerr_api_key = target.api_key;
+            servers.seerr_cookie = target.cookie;
+            servers.seerr_user = target.user;
+        }
+    }
     seerr::create_request(&state.http, &servers, &media_type, tmdb_id, is_4k).await
 }
 
@@ -996,6 +1222,10 @@ pub fn run() {
             jellyfin_fetch_subtitle_vtt,
             jellyfin_stop_encoding,
             jellyfin_report_progress,
+            jellyfin_source_specs,
+            jellyfin_collection_items,
+            jellyfin_search_remote_subtitles,
+            jellyfin_download_remote_subtitle,
             fetch_poster_sample,
             open_in_mpv,
             open_external_url,

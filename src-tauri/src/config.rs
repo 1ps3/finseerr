@@ -17,6 +17,72 @@ pub struct WindowBounds {
     pub height: Option<u32>,
 }
 
+fn default_server_enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct JellyfinServer {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub token: String,
+    pub user_id: String,
+    pub username: String,
+    #[serde(default = "default_server_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for JellyfinServer {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            url: String::new(),
+            token: String::new(),
+            user_id: String::new(),
+            username: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+impl JellyfinServer {
+    pub fn is_configured(&self) -> bool {
+        !self.url.trim().is_empty()
+            && !self.token.trim().is_empty()
+            && !self.user_id.trim().is_empty()
+    }
+
+    pub fn display_name(&self) -> String {
+        let n = self.name.trim();
+        if !n.is_empty() {
+            return n.to_string();
+        }
+        let u = self.url.trim();
+        if !u.is_empty() {
+            return u
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_string();
+        }
+        "Jellyfin Server".to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SeerrServer {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub api_key: String,
+    pub cookie: String,
+    pub user: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ServerConfig {
@@ -24,10 +90,13 @@ pub struct ServerConfig {
     pub jellyfin_token: String,
     pub jellyfin_user_id: String,
     pub jellyfin_username: String,
+    pub jellyfin_servers: Vec<JellyfinServer>,
     pub seerr_url: String,
     pub seerr_api_key: String,
     pub seerr_cookie: String,
     pub seerr_user: String,
+    pub seerr_servers: Vec<SeerrServer>,
+    pub active_seerr_server_id: String,
     pub mpv_path: String,
     pub max_bitrate_mbps: u32,
 }
@@ -39,13 +108,178 @@ impl Default for ServerConfig {
             jellyfin_token: String::new(),
             jellyfin_user_id: String::new(),
             jellyfin_username: String::new(),
+            jellyfin_servers: Vec::new(),
             seerr_url: String::new(),
             seerr_api_key: String::new(),
             seerr_cookie: String::new(),
             seerr_user: String::new(),
+            seerr_servers: Vec::new(),
+            active_seerr_server_id: String::new(),
             mpv_path: "mpv".to_string(),
             max_bitrate_mbps: 20,
         }
+    }
+}
+
+impl ServerConfig {
+    /// Migrate legacy single-server Jellyfin fields into `jellyfin_servers`, normalize all entries,
+    /// and mirror the primary server back to the legacy fields for backward compatibility.
+    pub fn normalize_jellyfin_servers(&mut self) {
+        if self.jellyfin_servers.is_empty()
+            && (!self.jellyfin_url.trim().is_empty()
+                || !self.jellyfin_token.trim().is_empty()
+                || !self.jellyfin_username.trim().is_empty())
+        {
+            self.jellyfin_servers.push(JellyfinServer {
+                id: "primary".to_string(),
+                name: String::new(),
+                url: normalize_base_url(&self.jellyfin_url),
+                token: self.jellyfin_token.trim().to_string(),
+                user_id: self.jellyfin_user_id.trim().to_string(),
+                username: self.jellyfin_username.trim().to_string(),
+                enabled: true,
+            });
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for (idx, srv) in self.jellyfin_servers.iter_mut().enumerate() {
+            srv.url = normalize_base_url(&srv.url);
+            srv.token = srv.token.trim().to_string();
+            srv.user_id = srv.user_id.trim().to_string();
+            srv.username = srv.username.trim().to_string();
+            srv.name = srv.name.trim().to_string();
+            let mut id = srv.id.trim().to_string();
+            if id.is_empty() || !seen.insert(id.clone()) {
+                let mut n = idx + 1;
+                loop {
+                    let cand = format!("srv_{n}");
+                    if seen.insert(cand.clone()) {
+                        id = cand;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+            srv.id = id;
+        }
+
+        // Mirror first enabled configured server (or first server) to legacy fields
+        let mirror = self
+            .jellyfin_servers
+            .iter()
+            .find(|s| s.enabled && s.is_configured())
+            .or_else(|| self.jellyfin_servers.first());
+        if let Some(m) = mirror {
+            self.jellyfin_url = m.url.clone();
+            self.jellyfin_token = m.token.clone();
+            self.jellyfin_user_id = m.user_id.clone();
+            self.jellyfin_username = m.username.clone();
+        } else {
+            self.jellyfin_url.clear();
+            self.jellyfin_token.clear();
+            self.jellyfin_user_id.clear();
+            self.jellyfin_username.clear();
+        }
+    }
+
+    /// Migrate legacy single-server Seerr fields into `seerr_servers`, normalize all entries,
+    /// and mirror the active Seerr server back to the legacy fields.
+    pub fn normalize_seerr_servers(&mut self) {
+        if self.seerr_servers.is_empty()
+            && (!self.seerr_url.trim().is_empty()
+                || !self.seerr_api_key.trim().is_empty()
+                || !self.seerr_cookie.trim().is_empty()
+                || !self.seerr_user.trim().is_empty())
+        {
+            self.seerr_servers.push(SeerrServer {
+                id: "seerr_primary".to_string(),
+                name: String::new(),
+                url: normalize_base_url(&self.seerr_url),
+                api_key: self.seerr_api_key.trim().to_string(),
+                cookie: self.seerr_cookie.trim().to_string(),
+                user: self.seerr_user.trim().to_string(),
+            });
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for (idx, srv) in self.seerr_servers.iter_mut().enumerate() {
+            srv.url = normalize_base_url(&srv.url);
+            srv.api_key = srv.api_key.trim().to_string();
+            srv.cookie = srv.cookie.trim().to_string();
+            srv.user = srv.user.trim().to_string();
+            srv.name = srv.name.trim().to_string();
+            let mut id = srv.id.trim().to_string();
+            if id.is_empty() || !seen.insert(id.clone()) {
+                let mut n = idx + 1;
+                loop {
+                    let cand = format!("seerr_{n}");
+                    if seen.insert(cand.clone()) {
+                        id = cand;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+            srv.id = id;
+        }
+
+        let active_idx = self
+            .seerr_servers
+            .iter()
+            .position(|s| s.id == self.active_seerr_server_id)
+            .or_else(|| if self.seerr_servers.is_empty() { None } else { Some(0) });
+
+        if let Some(idx) = active_idx {
+            let active = &self.seerr_servers[idx];
+            self.active_seerr_server_id = active.id.clone();
+            self.seerr_url = active.url.clone();
+            self.seerr_api_key = active.api_key.clone();
+            self.seerr_cookie = active.cookie.clone();
+            self.seerr_user = active.user.clone();
+        } else {
+            self.active_seerr_server_id.clear();
+            self.seerr_url.clear();
+            self.seerr_api_key.clear();
+            self.seerr_cookie.clear();
+            self.seerr_user.clear();
+        }
+    }
+
+    pub fn active_jellyfin_servers(&self) -> Vec<JellyfinServer> {
+        self.jellyfin_servers
+            .iter()
+            .filter(|s| s.enabled && s.is_configured())
+            .cloned()
+            .collect()
+    }
+
+    pub fn resolve_jellyfin_server(&self, server_id: Option<&str>) -> Option<JellyfinServer> {
+        if let Some(sid) = server_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(found) = self.jellyfin_servers.iter().find(|s| s.id == sid) {
+                return Some(found.clone());
+            }
+        }
+        self.jellyfin_servers
+            .iter()
+            .find(|s| s.enabled && s.is_configured())
+            .or_else(|| self.jellyfin_servers.iter().find(|s| s.is_configured()))
+            .or_else(|| self.jellyfin_servers.first())
+            .cloned()
+    }
+}
+
+/// Split an optionally qualified item ID (`"<server_id>::<item_id>"`) and combine with an explicit `server_id`.
+pub fn parse_qualified_id<'a>(
+    raw_id: &'a str,
+    explicit_server_id: Option<&'a str>,
+) -> (Option<&'a str>, &'a str) {
+    let explicit = explicit_server_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some((prefix, rest)) = raw_id.split_once("::") {
+        let p = prefix.trim();
+        let chosen = explicit.or_else(|| if p.is_empty() { None } else { Some(p) });
+        (chosen, rest)
+    } else {
+        (explicit, raw_id)
     }
 }
 
@@ -133,6 +367,8 @@ pub struct UiPrefs {
     pub subtitle_offset_ms: i32,
     #[serde(default = "default_subtitle_color")]
     pub subtitle_color: String,
+    #[serde(default = "default_true")]
+    pub subtitle_background_box: bool,
     pub watchlist: Vec<WatchlistItem>,
     pub ticket_stubs: Vec<TicketStub>,
     pub full_bounds: WindowBounds,
@@ -162,6 +398,7 @@ impl Default for UiPrefs {
             subtitle_size_pct: 100,
             subtitle_offset_ms: 0,
             subtitle_color: "#ffffff".to_string(),
+            subtitle_background_box: true,
             watchlist: Vec::new(),
             ticket_stubs: Vec::new(),
             full_bounds: WindowBounds::default(),
@@ -188,13 +425,17 @@ pub fn load_config(app: &AppHandle) -> AppConfig {
         return AppConfig::default();
     };
     if let Ok(raw) = std::fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            cfg.servers.normalize_jellyfin_servers();
+            cfg.servers.normalize_seerr_servers();
             return cfg;
         }
     }
     let bak = path.with_extension("json.bak");
     if let Ok(raw) = std::fs::read_to_string(&bak) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            cfg.servers.normalize_jellyfin_servers();
+            cfg.servers.normalize_seerr_servers();
             return cfg;
         }
     }
