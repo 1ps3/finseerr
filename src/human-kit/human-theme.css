@@ -210,11 +210,20 @@
   position: relative;
   cursor: pointer;
   transform-style: preserve-3d;
-  will-change: transform;
   transition:
     transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 180ms ease,
     box-shadow 220ms ease;
+}
+.hi-card-interactive:hover,
+.hi-card-interactive.is-tilting {
+  will-change: transform;
+}
+.hi-card-interactive.is-tilting {
+  transition:
+    transform 75ms ease-out,
+    border-color 180ms ease,
+    box-shadow 200ms ease;
 }
 .hi-card-interactive::before {
   content: "";

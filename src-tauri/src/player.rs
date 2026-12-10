@@ -53,17 +53,23 @@ pub fn launch_mpv(
     if let Some(alang) = mpv_alang_for_pref(preferred_audio_lang) {
         cmd.arg(format!("--alang={alang}"));
     }
-    if start_seconds > 5.0 {
+    if start_seconds.is_finite() && start_seconds > 5.0 {
         cmd.arg(format!("--start={:.0}", start_seconds));
     }
     cmd.arg("--keep-open=yes");
     cmd.arg("--");
     cmd.arg(stream_url);
 
-    cmd.spawn().map_err(|e| {
+    let mut child = cmd.spawn().map_err(|e| {
         format!(
             "Could not launch '{bin}': {e}. Install mpv or set its full path in Settings → Playback."
         )
     })?;
+    #[cfg(unix)]
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    #[cfg(not(unix))]
+    let _ = &mut child;
     Ok(())
 }

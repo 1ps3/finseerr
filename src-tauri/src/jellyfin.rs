@@ -3,11 +3,55 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 const DEVICE_ID: &str = "finseerr-desktop-v1";
 const CLIENT_NAME: &str = "FinSeerr";
 const CLIENT_VERSION: &str = "0.1.0";
+
+type TmdbIndexCacheMap = HashMap<String, (Instant, Vec<(String, MediaServerSource)>)>;
+type MultiLibCacheMap = HashMap<String, (Instant, Vec<MediaItem>, u32, bool, u32)>;
+
+static TMDB_INDEX_CACHE: OnceLock<Mutex<TmdbIndexCacheMap>> = OnceLock::new();
+static MULTI_LIB_CACHE: OnceLock<Mutex<MultiLibCacheMap>> = OnceLock::new();
+
+fn tmdb_index_cache() -> &'static Mutex<TmdbIndexCacheMap> {
+    TMDB_INDEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn multi_lib_cache() -> &'static Mutex<MultiLibCacheMap> {
+    MULTI_LIB_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub async fn invalidate_caches() {
+    tmdb_index_cache().lock().await.clear();
+    multi_lib_cache().lock().await.clear();
+}
+
+fn first_non_empty_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for k in keys {
+        if let Some(s) = obj.get(*k).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+            return Some(s);
+        }
+    }
+    None
+}
+
+fn build_url_with_segments(base: &str, segments: &[&str]) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(base).map_err(|e| format!("Invalid Jellyfin URL: {e}"))?;
+    {
+        let mut path = url
+            .path_segments_mut()
+            .map_err(|_| "Invalid Jellyfin base URL path".to_string())?;
+        path.pop_if_empty();
+        for seg in segments {
+            path.push(seg);
+        }
+    }
+    Ok(url)
+}
 
 fn auth_header(token: Option<&str>) -> String {
     match token {
@@ -260,8 +304,7 @@ fn parse_item(
 
     let tmdb_id = v
         .get("ProviderIds")
-        .and_then(|p| p.get("Tmdb").or_else(|| p.get("tmdb")))
-        .and_then(|x| x.as_str())
+        .and_then(|p| first_non_empty_str(p, &["Tmdb", "tmdb"]))
         .and_then(|s| s.parse::<u64>().ok());
 
     let runtime_ticks = v.get("RunTimeTicks").and_then(|x| x.as_u64());
@@ -314,14 +357,21 @@ fn parse_item(
         .map(|a| !a.is_empty())
         .unwrap_or(false);
 
+    let parent_backdrop_id = v
+        .get("ParentBackdropItemId")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| series_id.clone());
+
     let poster_url = if has_primary {
         Some(format!(
             "{base}/Items/{id}/Images/Primary?fillWidth=340&quality=90&api_key={token}"
         ))
-    } else if has_series_primary {
-        series_id.as_ref().map(|sid| {
-            format!("{base}/Items/{sid}/Images/Primary?fillWidth=340&quality=90&api_key={token}")
-        })
+    } else if let (true, Some(sid)) = (has_series_primary, series_id.as_ref()) {
+        Some(format!(
+            "{base}/Items/{sid}/Images/Primary?fillWidth=340&quality=90&api_key={token}"
+        ))
     } else if has_thumb {
         Some(format!(
             "{base}/Items/{id}/Images/Thumb?fillWidth=340&quality=88&api_key={token}"
@@ -338,10 +388,10 @@ fn parse_item(
         Some(format!(
             "{base}/Items/{id}/Images/Backdrop/0?maxWidth=1280&quality=85&api_key={token}"
         ))
-    } else if has_parent_backdrop {
-        series_id.as_ref().map(|sid| {
-            format!("{base}/Items/{sid}/Images/Backdrop/0?maxWidth=1280&quality=85&api_key={token}")
-        })
+    } else if let (true, Some(pid)) = (has_parent_backdrop, parent_backdrop_id.as_ref()) {
+        Some(format!(
+            "{base}/Items/{pid}/Images/Backdrop/0?maxWidth=1280&quality=85&api_key={token}"
+        ))
     } else {
         poster_url.clone()
     };
@@ -429,13 +479,16 @@ pub async fn authenticate_by_name(
         "Username": username,
         "Pw": password,
     });
-    let resp = client
-        .post(&url)
-        .header("Authorization", auth_header(None))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach Jellyfin: {e}"))?;
+    let (auth_res, pub_res) = tokio::join!(
+        client
+            .post(&url)
+            .header("Authorization", auth_header(None))
+            .json(&body)
+            .send(),
+        client.get(format!("{base}/System/Info/Public")).send(),
+    );
+
+    let resp = auth_res.map_err(|e| format!("Failed to reach Jellyfin: {e}"))?;
 
     if !resp.status().is_success() {
         let code = resp.status();
@@ -464,10 +517,7 @@ pub async fn authenticate_by_name(
         .unwrap_or(username)
         .to_string();
 
-    let server_name = client
-        .get(format!("{base}/System/Info/Public"))
-        .send()
-        .await
+    let server_name = pub_res
         .ok()
         .and_then(|r| if r.status().is_success() { Some(r) } else { None });
     let sname = if let Some(r) = server_name {
@@ -498,21 +548,56 @@ pub async fn test_server_connection(
     if base.is_empty() || token.trim().is_empty() {
         return Err("Configure Jellyfin URL and sign in (or provide an API key) first".to_string());
     }
-    let resp = client
-        .get(format!("{base}/System/Info"))
-        .header("Authorization", auth_header(Some(token)))
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-        .map_err(|e| format!("Cannot connect to Jellyfin: {e}"))?;
+    let auth = auth_header(Some(token));
+    // Validate token via /Users/Me (works for non-admin users) alongside /System/Info/Public for server name/version.
+    let (me_res, pub_res) = tokio::join!(
+        client
+            .get(format!("{base}/Users/Me"))
+            .header("Authorization", &auth)
+            .timeout(Duration::from_secs(10))
+            .send(),
+        client
+            .get(format!("{base}/System/Info/Public"))
+            .timeout(Duration::from_secs(10))
+            .send(),
+    );
 
-    if !resp.status().is_success() {
-        return Err(format!("Jellyfin returned HTTP {}", resp.status()));
+    let me_resp = me_res.map_err(|e| format!("Cannot connect to Jellyfin: {e}"))?;
+    let mut resolved_username = username.to_string();
+    let mut fallback_info: Option<Value> = None;
+
+    if me_resp.status().is_success() {
+        if let Ok(me_val) = me_resp.json::<Value>().await {
+            if let Some(name) = me_val
+                .get("Name")
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                resolved_username = name.to_string();
+            }
+        }
+    } else if me_resp.status().as_u16() == 400 || me_resp.status().as_u16() == 404 {
+        // Admin API keys without a user session may not support /Users/Me; verify via /System/Info.
+        let sys_resp = client
+            .get(format!("{base}/System/Info"))
+            .header("Authorization", &auth)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("Cannot connect to Jellyfin: {e}"))?;
+        if !sys_resp.status().is_success() {
+            return Err(format!("Jellyfin returned HTTP {}", sys_resp.status()));
+        }
+        fallback_info = sys_resp.json::<Value>().await.ok();
+    } else {
+        return Err(format!("Jellyfin returned HTTP {}", me_resp.status()));
     }
-    let info: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid Jellyfin system info: {e}"))?;
+
+    let pub_info = match pub_res {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+        _ => None,
+    };
+    let info = pub_info.or(fallback_info).unwrap_or(Value::Null);
 
     Ok(JellyfinStatus {
         connected: true,
@@ -526,7 +611,7 @@ pub async fn test_server_connection(
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string(),
-        username: username.to_string(),
+        username: resolved_username,
     })
 }
 
@@ -539,6 +624,150 @@ pub async fn test_connection(
         .resolve_jellyfin_server(server_id)
         .ok_or_else(|| "Configure a Jellyfin server and sign in first".to_string())?;
     test_server_connection(client, &srv.url, &srv.token, &srv.username).await
+}
+
+async fn fetch_paginated_tmdb_index_for_server(
+    client: &Client,
+    base: &str,
+    auth: &str,
+    user_id: &str,
+    sid: &str,
+    sname: &str,
+) -> Result<Vec<(String, MediaServerSource)>, String> {
+    let cache_key = format!("{sid}|{base}|{user_id}");
+    {
+        let cache = tmdb_index_cache().lock().await;
+        if let Some((ts, cached)) = cache.get(&cache_key) {
+            if ts.elapsed() < Duration::from_secs(300) {
+                return Ok(cached.clone());
+            }
+        }
+    }
+
+    const PAGE_SIZE: u32 = 2000;
+    const MAX_PAGES: u32 = 25;
+    let mut start_index: u32 = 0;
+    let mut tmdb_entries: Vec<(String, MediaServerSource)> = Vec::new();
+
+    for _ in 0..MAX_PAGES {
+        let url = format!(
+            "{base}/Users/{user_id}/Items?Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds&EnableImages=false&EnableUserData=true&StartIndex={start_index}&Limit={PAGE_SIZE}"
+        );
+        let resp = client
+            .get(&url)
+            .header("Authorization", auth)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| format!("{e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        let val = resp.json::<Value>().await.map_err(|e| format!("{e}"))?;
+        let total = val
+            .get("TotalRecordCount")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0) as u32;
+        let items = val
+            .get("Items")
+            .and_then(|x| x.as_array())
+            .map(|a| a.as_slice())
+            .unwrap_or(&[]);
+
+        for v in items {
+            let Some(id) = v.get("Id").and_then(|x| x.as_str()) else {
+                continue;
+            };
+            let mtype = match v.get("Type").and_then(|x| x.as_str()).unwrap_or("Movie") {
+                "Series" => "tv",
+                _ => "movie",
+            };
+            if let Some(tid) = v
+                .get("ProviderIds")
+                .and_then(|p| first_non_empty_str(p, &["Tmdb", "tmdb"]))
+            {
+                let runtime_ticks = v.get("RunTimeTicks").and_then(|x| x.as_u64());
+                let pos_ticks = v
+                    .get("UserData")
+                    .and_then(|u| u.get("PlaybackPositionTicks"))
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
+                let pct = v
+                    .get("UserData")
+                    .and_then(|u| u.get("PlayedPercentage"))
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or_else(|| {
+                        if let Some(rt) = runtime_ticks {
+                            if rt > 0 && pos_ticks > 0 {
+                                ((pos_ticks as f64) / (rt as f64) * 100.0).min(100.0)
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            0.0
+                        }
+                    });
+                tmdb_entries.push((
+                    format!("{mtype}:{tid}"),
+                    MediaServerSource {
+                        server_id: sid.to_string(),
+                        server_name: sname.to_string(),
+                        item_id: id.to_string(),
+                        playback_position_ticks: pos_ticks,
+                        played_percentage: pct,
+                    },
+                ));
+            }
+        }
+
+        let fetched = items.len() as u32;
+        start_index = start_index.saturating_add(fetched);
+        if fetched == 0 || fetched < PAGE_SIZE || (total > 0 && start_index >= total) {
+            break;
+        }
+    }
+
+    {
+        let mut cache = tmdb_index_cache().lock().await;
+        cache.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(300));
+        cache.insert(cache_key, (Instant::now(), tmdb_entries.clone()));
+    }
+
+    Ok(tmdb_entries)
+}
+
+pub async fn get_cached_tmdb_map(client: &Client, cfg: &ServerConfig) -> HashMap<String, String> {
+    let active = cfg.active_jellyfin_servers();
+    let mut map = HashMap::new();
+    if active.is_empty() {
+        return map;
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for srv in active {
+        let c = client.clone();
+        set.spawn(async move {
+            let base = normalize_base_url(&srv.url);
+            let token = srv.token.trim().to_string();
+            let user_id = srv.user_id.trim().to_string();
+            if base.is_empty() || token.is_empty() || user_id.is_empty() {
+                return Vec::new();
+            }
+            let auth = auth_header(Some(&token));
+            let sname = srv.display_name();
+            fetch_paginated_tmdb_index_for_server(&c, &base, &auth, &user_id, &srv.id, &sname)
+                .await
+                .unwrap_or_default()
+        });
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok(entries) = joined {
+            for (key, src) in entries {
+                let qid = format!("{}::{}", src.server_id, src.item_id);
+                map.entry(key).or_insert(qid);
+            }
+        }
+    }
+    map
 }
 
 async fn fetch_home_for_server(
@@ -567,9 +796,6 @@ async fn fetch_home_for_server(
     let resume_url = format!(
         "{base}/Users/{user_id}/Items/Resume?Limit=10&Recursive=true&Fields=ProviderIds&MediaTypes=Video"
     );
-    let tmdb_index_url = format!(
-        "{base}/Users/{user_id}/Items?Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds&EnableImages=false&EnableUserData=true&Limit=2000"
-    );
 
     let (r_res, idx_res) = tokio::join!(
         client
@@ -577,11 +803,7 @@ async fn fetch_home_for_server(
             .header("Authorization", &auth)
             .timeout(Duration::from_secs(10))
             .send(),
-        client
-            .get(&tmdb_index_url)
-            .header("Authorization", &auth)
-            .timeout(Duration::from_secs(12))
-            .send(),
+        fetch_paginated_tmdb_index_for_server(&client, &base, &auth, &user_id, &sid, &sname),
     );
 
     let mut ok_any = false;
@@ -605,74 +827,18 @@ async fn fetch_home_for_server(
         Err(e) => last_err = format!("{e}"),
     }
 
-    let mut tmdb_entries: Vec<(String, MediaServerSource)> = Vec::new();
-    match idx_res {
-        Ok(resp) if resp.status().is_success() => {
+    let tmdb_entries = match idx_res {
+        Ok(entries) => {
             ok_any = true;
-            if let Ok(val) = resp.json::<Value>().await {
-                if let Some(arr) = val.get("Items").and_then(|x| x.as_array()) {
-                    for v in arr {
-                        let Some(id) = v.get("Id").and_then(|x| x.as_str()) else {
-                            continue;
-                        };
-                        let mtype = match v.get("Type").and_then(|x| x.as_str()).unwrap_or("Movie") {
-                            "Series" => "tv",
-                            _ => "movie",
-                        };
-                        if let Some(tid) = v
-                            .get("ProviderIds")
-                            .and_then(|p| p.get("Tmdb").or_else(|| p.get("tmdb")))
-                            .and_then(|x| x.as_str())
-                        {
-                            if !tid.is_empty() {
-                                let runtime_ticks = v.get("RunTimeTicks").and_then(|x| x.as_u64());
-                                let pos_ticks = v
-                                    .get("UserData")
-                                    .and_then(|u| u.get("PlaybackPositionTicks"))
-                                    .and_then(|x| x.as_u64())
-                                    .unwrap_or(0);
-                                let pct = v
-                                    .get("UserData")
-                                    .and_then(|u| u.get("PlayedPercentage"))
-                                    .and_then(|x| x.as_f64())
-                                    .unwrap_or_else(|| {
-                                        if let Some(rt) = runtime_ticks {
-                                            if rt > 0 && pos_ticks > 0 {
-                                                ((pos_ticks as f64) / (rt as f64) * 100.0).min(100.0)
-                                            } else {
-                                                0.0
-                                            }
-                                        } else {
-                                            0.0
-                                        }
-                                    });
-                                tmdb_entries.push((
-                                    format!("{mtype}:{tid}"),
-                                    MediaServerSource {
-                                        server_id: sid.clone(),
-                                        server_name: sname.clone(),
-                                        item_id: id.to_string(),
-                                        playback_position_ticks: pos_ticks,
-                                        played_percentage: pct,
-                                    },
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(resp) => {
-            if last_err.is_empty() {
-                last_err = format!("HTTP {}", resp.status());
-            }
+            entries
         }
         Err(e) => {
             if last_err.is_empty() {
-                last_err = format!("{e}");
+                last_err = e;
             }
+            Vec::new()
         }
-    }
+    };
 
     if !ok_any {
         return Err((sid, sname, last_err));
@@ -771,7 +937,7 @@ async fn fetch_single_server_library_page(
     genres: Option<&[String]>,
     sort_by: Option<&str>,
     unwatched_only: bool,
-) -> Result<(Vec<(String, MediaItem)>, u32), String> {
+) -> Result<(Vec<(String, String, MediaItem)>, u32), String> {
     let base = normalize_base_url(&srv.url);
     let token = srv.token.trim();
     let user_id = srv.user_id.trim();
@@ -796,7 +962,7 @@ async fn fetch_single_server_library_page(
     let mut params: Vec<(&str, String)> = vec![
         ("Recursive", "true".to_string()),
         ("IncludeItemTypes", include_types.to_string()),
-        ("Fields", "Overview,ProviderIds,Genres,DateCreated,ChildCount".to_string()),
+        ("Fields", "Overview,ProviderIds,Genres,DateCreated,ChildCount,SortName".to_string()),
         ("SortBy", jf_sort.to_string()),
         ("SortOrder", jf_order.to_string()),
         ("StartIndex", start_str),
@@ -856,7 +1022,13 @@ async fn fetch_single_server_library_page(
                     .and_then(|x| x.as_str())
                     .unwrap_or("")
                     .to_string();
-                items.push((dc, item));
+                let sort_key = v
+                    .get("SortName")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&item.title)
+                    .to_ascii_lowercase();
+                items.push((dc, sort_key, item));
             }
         }
     }
@@ -911,8 +1083,8 @@ pub async fn get_library_page(
             unwatched_only,
         )
         .await?;
-        let items: Vec<MediaItem> = rows.into_iter().map(|(_, item)| item).collect();
-        let loaded = start_index + (items.len() as u32);
+        let items: Vec<MediaItem> = rows.into_iter().map(|(_, _, item)| item).collect();
+        let loaded = start_index.saturating_add(items.len() as u32);
         let has_more = !items.is_empty() && loaded < total_count;
         return Ok(PaginatedMedia {
             items,
@@ -921,13 +1093,53 @@ pub async fn get_library_page(
         });
     }
 
-    // Multi-server unified library: fetch in parallel, deduplicate, sort, and slice
+    // Multi-server unified library: check short-lived query cache first to avoid O(N^2) re-fetches on scroll
+    let srv_sig: String = target_servers
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let genres_sig = genres
+        .map(|g| g.join("|"))
+        .unwrap_or_default();
+    let cache_key = format!(
+        "{srv_sig}|{media_filter}|{}|{unwatched_only}|{genres_sig}",
+        sort_by.unwrap_or("recent")
+    );
+    let needed_end = start_index.saturating_add(page_limit);
+    const MULTI_FETCH_MAX: u32 = 2000;
+
+    {
+        let cache = multi_lib_cache().lock().await;
+        if let Some((ts, cached_items, total_count, any_trunc, cached_limit)) = cache.get(&cache_key) {
+            let covers_request = (needed_end as usize) <= cached_items.len()
+                || !*any_trunc
+                || *cached_limit >= MULTI_FETCH_MAX;
+            if ts.elapsed() < Duration::from_secs(60) && covers_request {
+                let start = (start_index as usize).min(cached_items.len());
+                let end = (start + page_limit as usize).min(cached_items.len());
+                let page_items = cached_items[start..end].to_vec();
+                let has_more = !page_items.is_empty()
+                    && (end < cached_items.len()
+                        || (*any_trunc && *cached_limit < MULTI_FETCH_MAX));
+                return Ok(PaginatedMedia {
+                    items: page_items,
+                    total_count: *total_count,
+                    has_more,
+                });
+            }
+        }
+    }
+
     let order: HashMap<String, usize> = target_servers
         .iter()
         .enumerate()
         .map(|(i, s)| (s.id.clone(), i))
         .collect();
-    let fetch_limit = (start_index + page_limit + 40).min(400);
+    let fetch_limit = needed_end
+        .saturating_add(200)
+        .max(240)
+        .min(MULTI_FETCH_MAX);
     let genres_owned: Option<Vec<String>> = genres.map(|g| g.to_vec());
     let mf_owned = media_filter.to_string();
     let sb_owned = sort_by.map(|s| s.to_string());
@@ -982,73 +1194,80 @@ pub async fn get_library_page(
     per_server.sort_by_key(|(sid, _)| order.get(sid).copied().unwrap_or(usize::MAX));
 
     let mut dedup_idx: HashMap<String, usize> = HashMap::new();
-    let mut merged: Vec<(String, MediaItem)> = Vec::new();
+    let mut merged: Vec<(String, String, MediaItem)> = Vec::new();
     let mut duplicate_count: u32 = 0;
 
     for (_sid, rows) in per_server {
-        for (dc, item) in rows {
+        for (dc, sort_key, item) in rows {
             let key = dedup_key(&item);
             if let Some(&idx) = dedup_idx.get(&key) {
                 duplicate_count += 1;
                 if dc > merged[idx].0 {
                     merged[idx].0 = dc;
                 }
-                merge_duplicate_item(&mut merged[idx].1, item);
+                merge_duplicate_item(&mut merged[idx].2, item);
             } else {
                 dedup_idx.insert(key, merged.len());
-                merged.push((dc, item));
+                merged.push((dc, sort_key, item));
             }
         }
     }
 
     match sort_by.unwrap_or("recent") {
-        "title" => merged.sort_by(|a, b| {
-            a.1.title
-                .to_ascii_lowercase()
-                .cmp(&b.1.title.to_ascii_lowercase())
-        }),
+        "title" => merged.sort_by(|a, b| a.1.cmp(&b.1)),
         "year" => merged.sort_by(|a, b| {
-            b.1.year
+            b.2.year
                 .unwrap_or(0)
-                .cmp(&a.1.year.unwrap_or(0))
-                .then_with(|| {
-                    a.1.title
-                        .to_ascii_lowercase()
-                        .cmp(&b.1.title.to_ascii_lowercase())
-                })
+                .cmp(&a.2.year.unwrap_or(0))
+                .then_with(|| a.1.cmp(&b.1))
         }),
         "rating" => merged.sort_by(|a, b| {
-            b.1.rating
+            b.2.rating
                 .unwrap_or(0.0)
-                .partial_cmp(&a.1.rating.unwrap_or(0.0))
+                .partial_cmp(&a.2.rating.unwrap_or(0.0))
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    a.1.title
-                        .to_ascii_lowercase()
-                        .cmp(&b.1.title.to_ascii_lowercase())
-                })
+                .then_with(|| a.1.cmp(&b.1))
         }),
-        _ => merged.sort_by(|a, b| {
-            b.0.cmp(&a.0).then_with(|| {
-                a.1.title
-                    .to_ascii_lowercase()
-                    .cmp(&b.1.title.to_ascii_lowercase())
-            })
-        }),
+        _ => merged.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1))),
     }
 
-    let merged_len = merged.len() as u32;
+    let merged_items: Vec<MediaItem> = merged.into_iter().map(|(_, _, it)| it).collect();
+    let merged_len = merged_items.len() as u32;
     let total_count = if any_server_truncated {
         sum_total_records.saturating_sub(duplicate_count).max(merged_len)
     } else {
         merged_len
     };
 
-    let start = (start_index as usize).min(merged.len());
-    let end = (start + page_limit as usize).min(merged.len());
-    let page_items: Vec<MediaItem> = merged[start..end].iter().map(|(_, it)| it.clone()).collect();
-    let has_more =
-        !page_items.is_empty() && (end < merged.len() || (any_server_truncated && fetch_limit < 400));
+    let start = (start_index as usize).min(merged_items.len());
+    let end = (start + page_limit as usize).min(merged_items.len());
+    let page_items: Vec<MediaItem> = merged_items[start..end].to_vec();
+    let has_more = !page_items.is_empty()
+        && (end < merged_items.len() || (any_server_truncated && fetch_limit < MULTI_FETCH_MAX));
+
+    {
+        let mut cache = multi_lib_cache().lock().await;
+        cache.retain(|_, (ts, _, _, _, _)| ts.elapsed() < Duration::from_secs(60));
+        if cache.len() >= 16 {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (ts, _, _, _, _))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(
+            cache_key,
+            (
+                Instant::now(),
+                merged_items,
+                total_count,
+                any_server_truncated,
+                fetch_limit,
+            ),
+        );
+    }
 
     Ok(PaginatedMedia {
         items: page_items,
@@ -1548,16 +1767,10 @@ pub async fn get_playback_info(
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let lang = st
-                .get("DisplayLanguage")
-                .or_else(|| st.get("Language"))
-                .and_then(|x| x.as_str())
+            let lang = first_non_empty_str(st, &["DisplayLanguage", "Language"])
                 .unwrap_or("Unknown")
                 .to_string();
-            let display_title = st
-                .get("DisplayTitle")
-                .or_else(|| st.get("Title"))
-                .and_then(|x| x.as_str())
+            let display_title = first_non_empty_str(st, &["DisplayTitle", "Title"])
                 .unwrap_or("")
                 .to_string();
             let is_default = st.get("IsDefault").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -1677,9 +1890,10 @@ pub async fn get_playback_info(
     // If the file has multiple audio tracks and we picked a non-first/non-default track,
     // we MUST use HLS/remux so FFmpeg selects that exact AudioStreamIndex (HTML5 <video> static=true ignores track index!).
     let first_audio_idx = audio_tracks.first().map(|a| a.index);
+    let matches_default = file_default_audio_idx.map_or(true, |d| selected_audio_index == Some(d));
     let requires_audio_remux = audio_tracks.len() > 1
         && selected_audio_index.is_some()
-        && (selected_audio_index != file_default_audio_idx || selected_audio_index != first_audio_idx);
+        && (!matches_default || selected_audio_index != first_audio_idx);
 
     let max_bitrate = max_bitrate_bps
         .unwrap_or_else(|| (cfg.max_bitrate_mbps.max(4) as u64) * 1_000_000)
@@ -1787,8 +2001,11 @@ pub async fn get_playback_info(
                 { "Format": "ass", "Method": "External" },
                 { "Format": "ssa", "Method": "External" },
                 { "Format": "pgssub", "Method": "Encode" },
+                { "Format": "pgs", "Method": "Encode" },
                 { "Format": "dvdsub", "Method": "Encode" },
-                { "Format": "dvbsub", "Method": "Encode" }
+                { "Format": "vobsub", "Method": "Encode" },
+                { "Format": "dvbsub", "Method": "Encode" },
+                { "Format": "xsub", "Method": "Encode" }
             ]
         }
     });
@@ -1805,19 +2022,172 @@ pub async fn get_playback_info(
         pb_query.push(("SubtitleStreamIndex", sidx.to_string()));
     }
 
-    let pb_resp = client
-        .post(format!("{base}/Items/{item_id}/PlaybackInfo"))
-        .header("Authorization", auth_header(Some(token)))
-        .query(&pb_query)
-        .json(&profile_body)
-        .send()
-        .await
-        .ok();
+    // Extract Jellyfin Chapters (scene change markers) BEFORE parallel fetches so we know whether MediaSegments is needed
+    let raw_runtime_secs = raw_source
+        .and_then(|s| s.get("RunTimeTicks"))
+        .and_then(|x| x.as_u64())
+        .or(parsed.runtime_ticks)
+        .unwrap_or(0) as f64
+        / 10_000_000.0;
+    let mut chapters = Vec::new();
+    if let Some(ch_arr) = item_val.get("Chapters").and_then(|a| a.as_array()) {
+        for (idx, ch) in ch_arr.iter().enumerate() {
+            let ticks = ch
+                .get("StartPositionTicks")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            let start_seconds = (ticks as f64) / 10_000_000.0;
+            let name = ch
+                .get("Name")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Scene {}", idx + 1));
+            chapters.push(ChapterMarker {
+                index: idx as u32,
+                name,
+                start_seconds,
+            });
+        }
+    }
+    chapters.sort_by(|a, b| {
+        a.start_seconds
+            .partial_cmp(&b.start_seconds)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
-    let pb_val: Option<Value> = match pb_resp {
-        Some(r) if r.status().is_success() => r.json::<Value>().await.ok(),
-        _ => None,
+    let mut intro_start_seconds: Option<f64> = None;
+    let mut intro_end_seconds: Option<f64> = None;
+    let mut credits_start_seconds: Option<f64> = None;
+
+    for (i, ch) in chapters.iter().enumerate() {
+        let low = ch.name.trim().to_ascii_lowercase();
+        let next_start = chapters
+            .get(i + 1)
+            .map(|c| c.start_seconds)
+            .unwrap_or(raw_runtime_secs);
+        let is_intro = low == "intro"
+            || low == "opening"
+            || low == "op"
+            || low.contains("opening credits")
+            || low.contains("opening theme")
+            || low.contains("title sequence")
+            || low.starts_with("intro ");
+        if is_intro
+            && intro_start_seconds.is_none()
+            && next_start > ch.start_seconds + 8.0
+            && (next_start - ch.start_seconds) <= 210.0
+        {
+            intro_start_seconds = Some(ch.start_seconds);
+            intro_end_seconds = Some(next_start);
+        }
+        let is_credits = low == "credits"
+            || low == "outro"
+            || low == "ed"
+            || low.contains("end credits")
+            || low.contains("closing credits")
+            || low.contains("ending theme");
+        if is_credits && ch.start_seconds > raw_runtime_secs * 0.65 && credits_start_seconds.is_none()
+        {
+            credits_start_seconds = Some(ch.start_seconds);
+        }
+    }
+
+    let need_segments = intro_start_seconds.is_none() || credits_start_seconds.is_none();
+    let auth_tok = auth_header(Some(token));
+
+    // Fire PlaybackInfo, optional MediaSegments (3s cap), and Adjacent Next Episode concurrently!
+    let pb_fut = async {
+        let resp = client
+            .post(format!("{base}/Items/{item_id}/PlaybackInfo"))
+            .header("Authorization", &auth_tok)
+            .query(&pb_query)
+            .json(&profile_body)
+            .send()
+            .await
+            .ok();
+        match resp {
+            Some(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+            _ => None,
+        }
     };
+
+    let seg_fut = async {
+        if !need_segments {
+            return None;
+        }
+        let resp = client
+            .get(format!("{base}/MediaSegments/{}", parsed.id))
+            .header("Authorization", &auth_tok)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<Value>().await.ok()
+    };
+
+    let next_ep_fut = async {
+        if parsed.media_type != "episode" {
+            return None;
+        }
+        let sid = parsed.series_id.as_deref()?;
+        let resp = client
+            .get(format!("{base}/Shows/{sid}/Episodes"))
+            .header("Authorization", &auth_tok)
+            .query(&[
+                ("UserId", user_id),
+                ("AdjacentTo", parsed.id.as_str()),
+                ("Limit", "4"),
+                ("EnableImages", "true"),
+            ])
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val = resp.json::<Value>().await.ok()?;
+        let arr = val.get("Items").and_then(|a| a.as_array())?;
+        let eps: Vec<MediaItem> = arr
+            .iter()
+            .filter_map(|v| parse_item(&base, token, &srv.id, &sname, v))
+            .collect();
+        let pos = eps.iter().position(|e| e.id == parsed.id)?;
+        let nxt = eps.get(pos + 1)?;
+        Some(NextEpisodeInfo {
+            id: nxt.id.clone(),
+            server_id: srv.id.clone(),
+            title: nxt.title.clone(),
+            season_number: nxt.season_number,
+            episode_number: nxt.episode_number,
+            poster_url: nxt.poster_url.clone(),
+        })
+    };
+
+    let (pb_val, seg_val, next_episode) = tokio::join!(pb_fut, seg_fut, next_ep_fut);
+
+    if let Some(sv) = seg_val {
+        if let Some(arr) = sv.get("Items").and_then(|a| a.as_array()) {
+            for seg in arr {
+                let stype = seg.get("Type").and_then(|x| x.as_str()).unwrap_or("");
+                let st = seg.get("StartTicks").and_then(|x| x.as_u64()).unwrap_or(0) as f64
+                    / 10_000_000.0;
+                let en = seg.get("EndTicks").and_then(|x| x.as_u64()).unwrap_or(0) as f64
+                    / 10_000_000.0;
+                if stype.eq_ignore_ascii_case("Intro") && en > st + 5.0 {
+                    intro_start_seconds = Some(st);
+                    intro_end_seconds = Some(en);
+                } else if stype.eq_ignore_ascii_case("Outro") && st > 30.0 {
+                    credits_start_seconds = Some(st);
+                }
+            }
+        }
+    }
 
     let play_session_id = pb_val
         .as_ref()
@@ -1858,19 +2228,40 @@ pub async fn get_playback_info(
         .and_then(|x| x.as_str())
         .filter(|s| !s.is_empty());
 
-    let direct_url = format!(
-        "{base}/Videos/{item_id}/stream?static=true&MediaSourceId={media_source_id}&api_key={token}"
-    );
+    let direct_url: String = {
+        let mut u = build_url_with_segments(&base, &["Videos", item_id, "stream"])?;
+        u.query_pairs_mut()
+            .append_pair("static", "true")
+            .append_pair("MediaSourceId", &media_source_id)
+            .append_pair("api_key", token);
+        u.into()
+    };
 
-    let mut fallback_hls = format!(
-        "{base}/Videos/{item_id}/master.m3u8?MediaSourceId={media_source_id}&DeviceId={DEVICE_ID}&PlaySessionId={play_session_id}&api_key={token}&VideoCodec=h264&AudioCodec=aac,mp3&MaxStreamingBitrate={max_bitrate}&TranscodingMaxAudioChannels=2&SegmentContainer=mp4&MinSegments=2&BreakOnNonKeyFrames=true"
-    );
-    if let Some(aidx) = selected_audio_index {
-        fallback_hls.push_str(&format!("&AudioStreamIndex={aidx}"));
-    }
-    if let Some(sidx) = burn_subtitle_index {
-        fallback_hls.push_str(&format!("&SubtitleStreamIndex={sidx}&SubtitleMethod=Encode"));
-    }
+    let fallback_hls: String = {
+        let mut u = build_url_with_segments(&base, &["Videos", item_id, "master.m3u8"])?;
+        {
+            let mut qp = u.query_pairs_mut();
+            qp.append_pair("MediaSourceId", &media_source_id)
+                .append_pair("DeviceId", DEVICE_ID)
+                .append_pair("PlaySessionId", &play_session_id)
+                .append_pair("api_key", token)
+                .append_pair("VideoCodec", "h264")
+                .append_pair("AudioCodec", "aac,mp3")
+                .append_pair("MaxStreamingBitrate", &max_bitrate.to_string())
+                .append_pair("TranscodingMaxAudioChannels", "2")
+                .append_pair("SegmentContainer", "mp4")
+                .append_pair("MinSegments", "2")
+                .append_pair("BreakOnNonKeyFrames", "true");
+            if let Some(aidx) = selected_audio_index {
+                qp.append_pair("AudioStreamIndex", &aidx.to_string());
+            }
+            if let Some(sidx) = burn_subtitle_index {
+                qp.append_pair("SubtitleStreamIndex", &sidx.to_string())
+                    .append_pair("SubtitleMethod", "Encode");
+            }
+        }
+        u.into()
+    };
 
     let mut hls_url = if let Some(rel) = server_transcode_path {
         if rel.starts_with("http://") || rel.starts_with("https://") {
@@ -1884,12 +2275,23 @@ pub async fn get_playback_info(
         fallback_hls
     };
 
-    // Guarantee that hls_url explicitly sets AudioStreamIndex={selected_audio_index}
-    if let Some(aidx) = selected_audio_index {
+    // Guarantee that hls_url explicitly sets AudioStreamIndex and (when burning in) SubtitleStreamIndex + SubtitleMethod=Encode
+    if selected_audio_index.is_some() || burn_subtitle_index.is_some() {
         if let Ok(mut parsed_url) = reqwest::Url::parse(&hls_url) {
             let pairs: Vec<(String, String)> = parsed_url
                 .query_pairs()
-                .filter(|(k, _)| !k.eq_ignore_ascii_case("AudioStreamIndex"))
+                .filter(|(k, _)| {
+                    if selected_audio_index.is_some() && k.eq_ignore_ascii_case("AudioStreamIndex") {
+                        return false;
+                    }
+                    if burn_subtitle_index.is_some()
+                        && (k.eq_ignore_ascii_case("SubtitleStreamIndex")
+                            || k.eq_ignore_ascii_case("SubtitleMethod"))
+                    {
+                        return false;
+                    }
+                    true
+                })
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                 .collect();
             {
@@ -1898,7 +2300,13 @@ pub async fn get_playback_info(
                 for (k, v) in pairs {
                     qp.append_pair(&k, &v);
                 }
-                qp.append_pair("AudioStreamIndex", &aidx.to_string());
+                if let Some(aidx) = selected_audio_index {
+                    qp.append_pair("AudioStreamIndex", &aidx.to_string());
+                }
+                if let Some(sidx) = burn_subtitle_index {
+                    qp.append_pair("SubtitleStreamIndex", &sidx.to_string());
+                    qp.append_pair("SubtitleMethod", "Encode");
+                }
             }
             hls_url = parsed_url.into();
         }
@@ -1918,117 +2326,6 @@ pub async fn get_playback_info(
         .unwrap_or(0) as f64
         / 10_000_000.0;
     let resume_seconds = parsed.playback_position_ticks as f64 / 10_000_000.0;
-
-    // Extract Jellyfin Chapters (scene change markers) for scrubber notches & Ice Cream Break
-    let mut chapters = Vec::new();
-    if let Some(ch_arr) = item_val.get("Chapters").and_then(|a| a.as_array()) {
-        for (idx, ch) in ch_arr.iter().enumerate() {
-            let ticks = ch
-                .get("StartPositionTicks")
-                .and_then(|x| x.as_u64())
-                .unwrap_or(0);
-            let start_seconds = (ticks as f64) / 10_000_000.0;
-            let name = ch
-                .get("Name")
-                .and_then(|x| x.as_str())
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("Scene {}", idx + 1));
-            chapters.push(ChapterMarker {
-                index: idx as u32,
-                name,
-                start_seconds,
-            });
-        }
-    }
-    chapters.sort_by(|a, b| {
-        a.start_seconds
-            .partial_cmp(&b.start_seconds)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    // Detect Intro / Credits windows from Jellyfin Chapters AND optional Jellyfin 10.10+ MediaSegments
-    let mut intro_start_seconds: Option<f64> = None;
-    let mut intro_end_seconds: Option<f64> = None;
-    let mut credits_start_seconds: Option<f64> = None;
-
-    for (i, ch) in chapters.iter().enumerate() {
-        let low = ch.name.trim().to_ascii_lowercase();
-        let next_start = chapters
-            .get(i + 1)
-            .map(|c| c.start_seconds)
-            .unwrap_or(runtime_seconds);
-        let is_intro = low == "intro"
-            || low == "opening"
-            || low == "op"
-            || low.contains("opening credits")
-            || low.contains("opening theme")
-            || low.contains("title sequence")
-            || low.starts_with("intro ");
-        if is_intro && intro_start_seconds.is_none() && next_start > ch.start_seconds + 8.0 && (next_start - ch.start_seconds) <= 210.0 {
-            intro_start_seconds = Some(ch.start_seconds);
-            intro_end_seconds = Some(next_start);
-        }
-        let is_credits = low == "credits"
-            || low == "outro"
-            || low == "ed"
-            || low.contains("end credits")
-            || low.contains("closing credits")
-            || low.contains("ending theme");
-        if is_credits && ch.start_seconds > runtime_seconds * 0.65 && credits_start_seconds.is_none() {
-            credits_start_seconds = Some(ch.start_seconds);
-        }
-    }
-
-    // Optional Jellyfin 10.10+ MediaSegments lookup (silently ignored on older servers)
-    if intro_start_seconds.is_none() || credits_start_seconds.is_none() {
-        if let Ok(seg_resp) = client
-            .get(format!("{base}/MediaSegments/{}", parsed.id))
-            .header("Authorization", auth_header(Some(token)))
-            .send()
-            .await
-        {
-            if seg_resp.status().is_success() {
-                if let Ok(seg_val) = seg_resp.json::<Value>().await {
-                    if let Some(arr) = seg_val.get("Items").and_then(|a| a.as_array()) {
-                        for seg in arr {
-                            let stype = seg.get("Type").and_then(|x| x.as_str()).unwrap_or("");
-                            let st = seg.get("StartTicks").and_then(|x| x.as_u64()).unwrap_or(0) as f64 / 10_000_000.0;
-                            let en = seg.get("EndTicks").and_then(|x| x.as_u64()).unwrap_or(0) as f64 / 10_000_000.0;
-                            if stype.eq_ignore_ascii_case("Intro") && en > st + 5.0 {
-                                intro_start_seconds = Some(st);
-                                intro_end_seconds = Some(en);
-                            } else if stype.eq_ignore_ascii_case("Outro") && st > 30.0 {
-                                credits_start_seconds = Some(st);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // If playing an Episode, resolve the immediate Next Episode in the same series for Up Next countdown
-    let mut next_episode: Option<NextEpisodeInfo> = None;
-    if parsed.media_type == "episode" {
-        if let Some(ref sid) = parsed.series_id {
-            if let Ok(eps) = get_series_episodes(client, cfg, sid, Some(&srv.id)).await {
-                if let Some(pos) = eps.iter().position(|e| e.id == parsed.id) {
-                    if let Some(nxt) = eps.get(pos + 1) {
-                        next_episode = Some(NextEpisodeInfo {
-                            id: nxt.id.clone(),
-                            server_id: srv.id.clone(),
-                            title: nxt.title.clone(),
-                            season_number: nxt.season_number,
-                            episode_number: nxt.episode_number,
-                            poster_url: nxt.poster_url.clone(),
-                        });
-                    }
-                }
-            }
-        }
-    }
 
     Ok(PlaybackInfo {
         item_id: parsed.id,
@@ -2079,11 +2376,14 @@ pub async fn fetch_subtitle_vtt(
     if base.is_empty() || token.is_empty() {
         return Err("Jellyfin is not signed in".to_string());
     }
-    let url = format!(
-        "{base}/Videos/{raw_item_id}/{media_source_id}/Subtitles/{subtitle_index}/0/Stream.vtt?api_key={token}"
-    );
+    let sub_idx_str = subtitle_index.to_string();
+    let mut url = build_url_with_segments(
+        &base,
+        &["Videos", raw_item_id, media_source_id, "Subtitles", &sub_idx_str, "0", "Stream.vtt"],
+    )?;
+    url.query_pairs_mut().append_pair("api_key", token);
     let resp = client
-        .get(&url)
+        .get(url)
         .header("Authorization", auth_header(Some(token)))
         .send()
         .await
@@ -2160,9 +2460,9 @@ pub async fn get_library_era_trailers(
     }
     let years = format!(
         "{},{},{}",
-        target_year.saturating_sub(1).max(1950),
+        target_year.saturating_sub(1).max(1900),
         target_year,
-        target_year + 1
+        target_year.saturating_add(1)
     );
     let exclude_raw = exclude_item_id.map(|id| parse_qualified_id(id, None).1.to_string());
 
@@ -2319,7 +2619,7 @@ pub async fn get_library_finder_candidates(
                     ("IncludeItemTypes", "Movie"),
                     ("Fields", "Genres,Overview,ProviderIds"),
                     ("SortBy", "Random"),
-                    ("Limit", "160"),
+                    ("Limit", "500"),
                 ])
                 .timeout(Duration::from_secs(10))
                 .send()
@@ -2386,6 +2686,10 @@ pub async fn get_library_finder_candidates(
                 }
             }
         }
+    }
+    let full_tmdb_map = get_cached_tmdb_map(client, cfg).await;
+    for (k, v) in full_tmdb_map {
+        tmdb_map.entry(k).or_insert(v);
     }
     (out, tmdb_map)
 }
@@ -2698,8 +3002,9 @@ pub async fn search_remote_subtitles(
     } else {
         language.trim()
     };
+    let url = build_url_with_segments(&base, &["Items", raw_id, "RemoteSearch", "Subtitles", lang])?;
     let resp = client
-        .get(format!("{base}/Items/{raw_id}/RemoteSearch/Subtitles/{lang}"))
+        .get(url)
         .header("Authorization", auth_header(Some(token)))
         .timeout(Duration::from_secs(15))
         .send()
@@ -2764,10 +3069,12 @@ pub async fn download_remote_subtitle(
     if base.is_empty() || token.is_empty() {
         return Err("Jellyfin is not signed in".to_string());
     }
+    let url = build_url_with_segments(
+        &base,
+        &["Items", raw_id, "RemoteSearch", "Subtitles", subtitle_id],
+    )?;
     let resp = client
-        .post(format!(
-            "{base}/Items/{raw_id}/RemoteSearch/Subtitles/{subtitle_id}"
-        ))
+        .post(url)
         .header("Authorization", auth_header(Some(token)))
         .timeout(Duration::from_secs(15))
         .send()

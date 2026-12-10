@@ -3,11 +3,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 use tauri::{AppHandle, Manager};
+use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 
 const YTDLP_WIN_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
 const YTDLP_MAC_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos";
@@ -385,13 +387,9 @@ async fn ensure_ytdlp_binary(app: &AppHandle, http: &Client) -> Result<PathBuf, 
         YTDLP_UNIX_URL
     };
 
-    let dl_client = Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
-        .build()
-        .unwrap_or_else(|_| http.clone());
-
-    let resp = dl_client
+    let resp = http
         .get(dl_url)
+        .timeout(Duration::from_secs(90))
         .send()
         .await
         .map_err(|e| format!("Failed to download trailer helper: {e}"))?;
@@ -403,27 +401,52 @@ async fn ensure_ytdlp_binary(app: &AppHandle, http: &Client) -> Result<PathBuf, 
         .await
         .map_err(|e| format!("Failed reading trailer helper bytes: {e}"))?;
 
-    let tmp_path = bin_dir.join(format!("{bin_name}.tmp"));
-    {
-        let mut f = std::fs::File::create(&tmp_path)
-            .map_err(|e| format!("Failed creating trailer helper file: {e}"))?;
-        f.write_all(&bytes)
-            .map_err(|e| format!("Failed writing trailer helper: {e}"))?;
-        let _ = f.sync_all();
+    if bytes.len() <= 1_000_000 {
+        return Err("Downloaded trailer helper binary is unexpectedly small".to_string());
     }
-
+    #[cfg(target_os = "windows")]
+    if !(bytes.len() >= 2 && bytes[0] == b'M' && bytes[1] == b'Z') {
+        return Err("Downloaded trailer helper is not a valid Windows executable".to_string());
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&tmp_path) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o755);
-            let _ = std::fs::set_permissions(&tmp_path, perms);
+        let valid_magic = bytes.starts_with(b"\x7fELF")
+            || bytes.starts_with(b"#!")
+            || bytes.starts_with(&[0xCF, 0xFA, 0xED, 0xFE])
+            || bytes.starts_with(&[0xCE, 0xFA, 0xED, 0xFE])
+            || bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE]);
+        if !valid_magic {
+            return Err("Downloaded trailer helper has invalid binary header".to_string());
         }
     }
 
-    std::fs::rename(&tmp_path, &bin_path)
-        .map_err(|e| format!("Failed finalizing trailer helper binary: {e}"))?;
+    let tmp_path = bin_dir.join(format!("{bin_name}.tmp"));
+    let bin_path_clone = bin_path.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        {
+            let mut f = std::fs::File::create(&tmp_path)
+                .map_err(|e| format!("Failed creating trailer helper file: {e}"))?;
+            f.write_all(&bytes)
+                .map_err(|e| format!("Failed writing trailer helper: {e}"))?;
+            let _ = f.sync_all();
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&tmp_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = std::fs::set_permissions(&tmp_path, perms);
+            }
+        }
+
+        std::fs::rename(&tmp_path, &bin_path_clone)
+            .map_err(|e| format!("Failed finalizing trailer helper binary: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Trailer helper write join error: {e}"))??;
 
     Ok(bin_path)
 }
@@ -435,23 +458,36 @@ struct ProbedYoutubeStream {
     audio_url: Option<String>,
     channel: String,
     tier: u8,
+    height: u64,
     is_undesired: bool,
     is_vertical: bool,
 }
 
-fn run_ytdlp_hidden(ytdlp_path: &PathBuf, args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new(ytdlp_path);
-    cmd.args(args);
+fn quality_label_for_height(height: u64) -> String {
+    match height {
+        2160.. => "2160p 4K".to_string(),
+        1440..=2159 => "1440p QHD".to_string(),
+        1080..=1439 => "1080p HD".to_string(),
+        720..=1079 => "720p HD".to_string(),
+        480..=719 => "480p SD".to_string(),
+        1..=479 => format!("{height}p SD"),
+        _ => "1080p HD".to_string(),
+    }
+}
+
+async fn run_ytdlp_hidden(ytdlp_path: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = TokioCommand::new(ytdlp_path);
+    cmd.args(args).kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let out = cmd
-        .output()
+    let out = tokio::time::timeout(Duration::from_secs(18), cmd.output())
+        .await
+        .map_err(|_| "Trailer stream extractor timed out".to_string())?
         .map_err(|e| format!("Failed to invoke trailer stream extractor: {e}"))?;
 
     if !out.status.success() {
@@ -462,20 +498,23 @@ fn run_ytdlp_hidden(ytdlp_path: &PathBuf, args: &[&str]) -> Result<String, Strin
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn probe_single_youtube_key(ytdlp_path: &PathBuf, key: &str) -> Result<ProbedYoutubeStream, String> {
+async fn probe_single_youtube_key(
+    ytdlp_path: &Path,
+    key: &str,
+) -> Result<ProbedYoutubeStream, String> {
     let watch_url = format!("https://www.youtube.com/watch?v={key}");
     let raw = run_ytdlp_hidden(
         ytdlp_path,
         &[
             "--no-playlist",
             "--no-warnings",
-            "--no-check-certificates",
             "-f",
             FORMAT_SELECTOR,
             "-J",
             &watch_url,
         ],
-    )?;
+    )
+    .await?;
 
     let info: Value = serde_json::from_str(&raw)
         .map_err(|e| format!("Failed parsing trailer stream metadata: {e}"))?;
@@ -486,8 +525,9 @@ fn probe_single_youtube_key(ytdlp_path: &PathBuf, key: &str) -> Result<ProbedYou
 
     let channel = info
         .get("channel")
-        .or_else(|| info.get("uploader"))
         .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| info.get("uploader").and_then(|x| x.as_str()))
         .unwrap_or("")
         .to_string();
     let uploader_id = info
@@ -550,6 +590,7 @@ fn probe_single_youtube_key(ytdlp_path: &PathBuf, key: &str) -> Result<ProbedYou
         audio_url,
         channel,
         tier,
+        height,
         is_undesired,
         is_vertical,
     })
@@ -559,8 +600,8 @@ fn probe_single_youtube_key(ytdlp_path: &PathBuf, key: &str) -> Result<ProbedYou
 /// strictly ordered by:
 ///   Tier 1 (Official Studio Channel) -> Tier 2 (Reputable Trailer Channel) -> Tier 3 (General Fallback),
 /// automatically excluding Sign Language / ASL / Audio Description / Shorts / Fan-made videos.
-fn search_ranked_youtube_trailer_keys(
-    ytdlp_path: &PathBuf,
+async fn search_ranked_youtube_trailer_keys(
+    ytdlp_path: &Path,
     movie_title: &str,
     movie_year: Option<&str>,
     already_tried: &HashSet<String>,
@@ -588,11 +629,12 @@ fn search_ranked_youtube_trailer_keys(
         &[
             "--flat-playlist",
             "--no-warnings",
-            "--no-check-certificates",
             "-J",
             &search_arg,
         ],
-    ) else {
+    )
+    .await
+    else {
         return Vec::new();
     };
 
@@ -628,8 +670,9 @@ fn search_ranked_youtube_trailer_keys(
 
         let channel = entry
             .get("channel")
-            .or_else(|| entry.get("uploader"))
             .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| entry.get("uploader").and_then(|x| x.as_str()))
             .unwrap_or("");
         let uploader_id = entry
             .get("uploader_id")
@@ -663,6 +706,44 @@ fn search_ranked_youtube_trailer_keys(
     scored.into_iter().map(|(_, _, id)| id).take(3).collect()
 }
 
+/// Probes up to `keys` concurrently in batches of 3, preserving ranked order.
+async fn probe_keys_ranked_parallel(
+    ytdlp_path: &Path,
+    keys: &[String],
+    accept_tier_3_immediately: bool,
+    best_clean: &mut Option<ProbedYoutubeStream>,
+) -> Option<ProbedYoutubeStream> {
+    for chunk in keys.chunks(3) {
+        let mut set = JoinSet::new();
+        for (idx, k) in chunk.iter().enumerate() {
+            let p = ytdlp_path.to_path_buf();
+            let key = k.clone();
+            set.spawn(async move { (idx, probe_single_youtube_key(&p, &key).await) });
+        }
+        let mut results: Vec<(usize, Result<ProbedYoutubeStream, String>)> = Vec::with_capacity(chunk.len());
+        while let Some(joined) = set.join_next().await {
+            if let Ok(item) = joined {
+                results.push(item);
+            }
+        }
+        results.sort_by_key(|(idx, _)| *idx);
+        for (_, res) in results {
+            if let Ok(p) = res {
+                if p.is_undesired || p.is_vertical {
+                    continue;
+                }
+                if p.tier <= 2 || accept_tier_3_immediately {
+                    return Some(p);
+                }
+                if best_clean.as_ref().map(|b| p.tier < b.tier).unwrap_or(true) {
+                    *best_clean = Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Resolves direct 1080p H.264 MP4 video + AAC M4A audio URLs without spawning any console window,
 /// strictly rejecting Sign Language / Audio Description / Vertical variants and prioritizing:
 ///   Tier 1 (Official Studio Channel) -> Tier 2 (Trusted Trailer Channel) -> Tier 3 (Random Channel Fallback).
@@ -679,87 +760,87 @@ pub async fn resolve_trailer_stream(
     {
         let map = cache().lock().await;
         if let Some((ts, cached)) = map.get(&clean_key) {
-            if ts.elapsed() < std::time::Duration::from_secs(1800) {
+            if ts.elapsed() < Duration::from_secs(1800) {
                 return Ok(cached.clone());
             }
         }
     }
 
     let ytdlp_path = ensure_ytdlp_binary(app, http).await?;
-    let primary_for_task = clean_key.clone();
 
-    let best_probe = tokio::task::spawn_blocking(move || -> Result<ProbedYoutubeStream, String> {
-        let mut candidate_keys = Vec::new();
-        let mut seen = HashSet::new();
-        if seen.insert(primary_for_task.clone()) {
-            candidate_keys.push(primary_for_task);
-        }
-        for fk in fallback_keys {
-            if let Ok(valid) = validate_youtube_key(&fk) {
-                if seen.insert(valid.to_string()) {
-                    candidate_keys.push(valid.to_string());
-                }
+    let mut candidate_keys = Vec::new();
+    let mut seen = HashSet::new();
+    if seen.insert(clean_key.clone()) {
+        candidate_keys.push(clean_key.clone());
+    }
+    for fk in fallback_keys {
+        if let Ok(valid) = validate_youtube_key(&fk) {
+            if seen.insert(valid.to_string()) {
+                candidate_keys.push(valid.to_string());
             }
         }
+    }
 
-        let mut best_clean: Option<ProbedYoutubeStream> = None;
+    let no_search_title = movie_title.as_deref().unwrap_or("").trim().is_empty();
+    let mut best_clean: Option<ProbedYoutubeStream> = None;
 
-        // Pass 1: Probe TMDB / Jellyfin candidate keys in ranked order.
-        // Fast path: as soon as we get a clean, landscape Tier 1 (Official Studio) or Tier 2 (Trusted Trailer Channel)
-        // stream (or Tier 3 when no search title was supplied), return immediately in 1 single call!
-        for k in &candidate_keys {
-            if let Ok(p) = probe_single_youtube_key(&ytdlp_path, k) {
-                if p.is_undesired || p.is_vertical {
-                    continue;
-                }
-                if p.tier <= 2 || movie_title.as_deref().unwrap_or("").trim().is_empty() {
-                    return Ok(p);
-                }
-                if best_clean.as_ref().map(|b| p.tier < b.tier).unwrap_or(true) {
+    // Pass 1: Fast-path probe the primary key first (1 single yt-dlp spawn when clean Tier 1/2),
+    // then probe remaining fallback keys concurrently in batches of 3 if needed.
+    let mut chosen: Option<ProbedYoutubeStream> = None;
+    if let Some(first_key) = candidate_keys.first() {
+        if let Ok(p) = probe_single_youtube_key(&ytdlp_path, first_key).await {
+            if !p.is_undesired && !p.is_vertical {
+                if p.tier <= 2 || no_search_title {
+                    chosen = Some(p);
+                } else {
                     best_clean = Some(p);
                 }
             }
         }
+    }
+    if chosen.is_none() && candidate_keys.len() > 1 {
+        chosen = probe_keys_ranked_parallel(
+            &ytdlp_path,
+            &candidate_keys[1..],
+            no_search_title,
+            &mut best_clean,
+        )
+        .await;
+    }
 
-        // Pass 2: Either every TMDB key was ASL/AD/broken, OR TMDB only had a Tier 3 random-channel upload!
-        // Search YouTube directly for an Official Studio (Tier 1) or Trusted Aggregator (Tier 2) upload first.
+    // Pass 2: Search YouTube directly for Official Studio (Tier 1) or Trusted Aggregator (Tier 2) upload
+    if chosen.is_none() {
         if let Some(ref title) = movie_title {
             let searched_keys = search_ranked_youtube_trailer_keys(
                 &ytdlp_path,
                 title,
                 movie_year.as_deref(),
                 &seen,
-            );
-            for sk in searched_keys {
-                if let Ok(p) = probe_single_youtube_key(&ytdlp_path, &sk) {
-                    if p.is_undesired || p.is_vertical {
-                        continue;
-                    }
-                    if p.tier <= 2 {
-                        return Ok(p);
-                    }
-                    if best_clean.as_ref().map(|b| p.tier < b.tier).unwrap_or(true) {
-                        best_clean = Some(p);
-                    }
-                }
+            )
+            .await;
+            if !searched_keys.is_empty() {
+                chosen = probe_keys_ranked_parallel(
+                    &ytdlp_path,
+                    &searched_keys,
+                    false,
+                    &mut best_clean,
+                )
+                .await;
             }
         }
+    }
 
-        // Pass 3: Fall back to clean Tier 3 general channel only if no Tier 1 or Tier 2 source existed.
-        if let Some(clean_fallback) = best_clean {
-            return Ok(clean_fallback);
-        }
+    // Pass 3: Fall back to clean Tier 3 general channel only if no Tier 1 or Tier 2 source existed.
+    let best_probe = chosen
+        .or(best_clean)
+        .ok_or_else(|| "No clean theatrical trailer found for this title".to_string())?;
 
-        Err("No clean theatrical trailer found for this title".to_string())
-    })
-    .await
-    .map_err(|e| format!("Trailer task join error: {e}"))??;
-
+    let quality_label = quality_label_for_height(best_probe.height);
     let result = ResolvedTrailerStream {
-        youtube_key: best_probe.key,
+        youtube_key: best_probe.key.clone(),
         video_url: best_probe.video_url,
         audio_url: best_probe.audio_url,
-        quality_label: "1080p HD".to_string(),
+        quality_label,
         source_channel: if best_probe.channel.is_empty() {
             None
         } else {
@@ -768,10 +849,22 @@ pub async fn resolve_trailer_stream(
         source_tier: best_probe.tier,
     };
 
-    cache()
-        .lock()
-        .await
-        .insert(clean_key, (std::time::Instant::now(), result.clone()));
+    {
+        let mut map = cache().lock().await;
+        map.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(1800));
+        if map.len() >= 128 {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        let now = std::time::Instant::now();
+        map.insert(clean_key, (now, result.clone()));
+        map.insert(result.youtube_key.clone(), (now, result.clone()));
+    }
 
     Ok(result)
 }

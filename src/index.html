@@ -249,6 +249,11 @@
                   <svg class="ph-ico" width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm64-88a8,8,0,0,1-8,8H128a8,8,0,0,1-8-8V72a8,8,0,0,1,16,0v48h48A8,8,0,0,1,192,128Z"/></svg>
                   <span>Time Machine</span>
                 </button>
+                <button type="button" class="fs-cinema-top-pill" id="btnFinderWatchlist" title="Saved Watchlist">
+                  <svg class="ph-ico" width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M184,32H72A16,16,0,0,0,56,48V224a8,8,0,0,0,12.24,6.78L128,193.43l59.77,37.35A8,8,0,0,0,200,224V48A16,16,0,0,0,184,32Zm0,177.57-51.77-32.35a8,8,0,0,0-8.48,0L72,209.57V48H184Z"/></svg>
+                  <span>Watchlist</span>
+                  <span class="fs-filter-count" id="finderWatchlistBadge" hidden>0</span>
+                </button>
                 <div class="fs-popover-anchor">
                   <button type="button" class="fs-cinema-top-pill fs-cinema-top-pill--strong fs-filter-btn" id="btnFinderFilters" aria-expanded="false">
                     <svg class="ph-ico" width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z"/></svg>
@@ -338,6 +343,19 @@
                 <span class="ui-row-desc">While trailers roll, click Watch Now, Request, or + Watchlist right from the Inspector.</span>
                 <button type="button" class="ui-btn is-accent" id="btnLaunchTimeMachine">Launch Time Machine</button>
               </div>
+            </div>
+          </div>
+
+          <!-- Sub-Mode 4: Saved Watchlist -->
+          <div class="fs-bracket-host fs-bracket-host--fullscreen hi-scroll" id="finderWatchlistHost" hidden>
+            <div id="finderWatchlistSection" style="max-width: 1120px; margin: 72px auto 28px; padding: 0 20px;">
+              <div class="fs-view-head" style="margin-bottom: 14px;">
+                <div>
+                  <h2 class="ui-view-title">Watchlist</h2>
+                  <div class="ui-subtag" id="finderWatchlistCount">0 saved</div>
+                </div>
+              </div>
+              <div class="fs-poster-grid" id="finderWatchlistGrid"></div>
             </div>
           </div>
         </div>
@@ -731,7 +749,7 @@
             <!-- Group 1: Jellyfin Servers -->
             <div class="fs-well-section" id="secSetJellyfin">
               <div class="hi-eyebrow">Jellyfin Servers</div>
-              <form class="hi-well fs-well-form" autocomplete="off" onsubmit="return false">
+              <form class="hi-well fs-well-form" id="formJellyfinServer" autocomplete="off">
                 <div class="fs-server-picker-bar" id="jellyfinPickerBar">
                   <div class="fs-field fs-server-select-wrap">
                     <label class="ui-field-label" for="selJellyfinServer">Saved Sign-Ins</label>
@@ -786,7 +804,7 @@
             <!-- Group 2: Seerr / Jellyseerr Servers -->
             <div class="fs-well-section" id="secSetSeerr">
               <div class="hi-eyebrow">Seerr / Jellyseerr Servers</div>
-              <form class="hi-well fs-well-form" autocomplete="off" onsubmit="return false">
+              <form class="hi-well fs-well-form" id="formSeerrServer" autocomplete="off">
                 <div class="fs-server-picker-bar" id="seerrPickerBar">
                   <div class="fs-field fs-server-select-wrap">
                     <label class="ui-field-label" for="selSeerrServer">Saved Sign-Ins</label>
@@ -1154,7 +1172,7 @@
     </div>
   </div>
 
-  <script src="./vendor/hls.min.js"></script>
+  <script src="./vendor/hls.min.js" defer></script>
   <script src="./icons.js"></script>
   <script type="module" src="./app.js"></script>
 </body>

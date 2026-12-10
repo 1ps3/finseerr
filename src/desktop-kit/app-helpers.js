@@ -43,8 +43,11 @@ export function initRangeScrollWheel() {
       for (const m of muts) {
         for (const node of m.addedNodes) {
           if (node.nodeType !== 1) continue;
+          if (node.classList?.contains("fs-media-card") || node.classList?.contains("fs-req-row")) {
+            continue;
+          }
           if (node.matches?.('input[type="range"]')) syncSliderFill(node);
-          else syncAllSliderFills(node);
+          else if (node.childElementCount > 0) syncAllSliderFills(node);
         }
       }
     });
@@ -94,16 +97,19 @@ export function showNamePromptModal({
   backdrop.className = "ui-modal-backdrop";
   backdrop.innerHTML = `
     <div class="ui-modal-card" role="dialog" aria-modal="true" style="width:310px;display:flex;flex-direction:column;gap:10px;">
-      <h3 class="ui-section-title" style="margin:0;font-size:12px;color:var(--text-primary);">${title}</h3>
-      <input type="text" class="ui-input" id="uiPromptInput" maxlength="${maxLength}" placeholder="${placeholder}" />
+      <h3 class="ui-section-title" id="uiPromptTitle" style="margin:0;font-size:12px;color:var(--text-primary);"></h3>
+      <input type="text" class="ui-input" id="uiPromptInput" />
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:2px;">
         <button type="button" class="ui-btn" id="uiPromptCancel">Cancel</button>
         <button type="button" class="ui-btn is-accent" id="uiPromptConfirm">Save</button>
       </div>
     </div>
   `;
+  backdrop.querySelector("#uiPromptTitle").textContent = String(title ?? "");
   const input = backdrop.querySelector("#uiPromptInput");
-  input.value = defaultName;
+  input.maxLength = Number.isFinite(Number(maxLength)) ? Math.max(1, Number(maxLength)) : 32;
+  input.placeholder = String(placeholder ?? "");
+  input.value = String(defaultName ?? "");
 
   const dismiss = () => {
     window.removeEventListener("keydown", onKey);
@@ -152,18 +158,19 @@ export function showCloseActionModal({ appName = "App", isMacOS = false, onChoos
   const hideLabel = isMacOS ? "Minimize to Menu Bar" : "Minimize to Tray";
   backdrop.innerHTML = `
     <div class="ui-modal-card" role="dialog" aria-modal="true" style="width:340px;text-align:center;display:flex;flex-direction:column;gap:10px;">
-      <h3 class="ui-section-title" style="margin:0;font-size:13px;color:var(--text-primary);">Close ${appName}</h3>
-      <p style="margin:0;font-size:12px;color:var(--text-secondary);line-height:1.45;">
-        Would you like to minimize to the ${targetSurface} or quit the app?
-      </p>
+      <h3 class="ui-section-title" id="uiCloseTitle" style="margin:0;font-size:13px;color:var(--text-primary);"></h3>
+      <p id="uiCloseDesc" style="margin:0;font-size:12px;color:var(--text-secondary);line-height:1.45;"></p>
       <div style="font-size:10.5px;color:var(--text-muted);">You can change this anytime in Settings.</div>
       <div style="display:flex;gap:8px;justify-content:center;margin-top:4px;">
-        <button type="button" class="ui-btn is-accent" id="uiCloseTray">${hideLabel}</button>
+        <button type="button" class="ui-btn is-accent" id="uiCloseTray"></button>
         <button type="button" class="ui-btn is-danger-solid" id="uiCloseQuit">Quit App</button>
       </div>
       <button type="button" class="ui-btn" id="uiCloseCancel" style="align-self:center;margin-top:2px;">Cancel</button>
     </div>
   `;
+  backdrop.querySelector("#uiCloseTitle").textContent = `Close ${String(appName ?? "App")}`;
+  backdrop.querySelector("#uiCloseDesc").textContent = `Would you like to minimize to the ${targetSurface} or quit the app?`;
+  backdrop.querySelector("#uiCloseTray").textContent = hideLabel;
 
   const dismiss = () => {
     window.removeEventListener("keydown", onKey);
@@ -521,57 +528,68 @@ export function initSlidingPills() {
         })
       : null;
 
-  const wireGroup = (group) => {
-    if (!group || observed.has(group)) return;
-    observed.add(group);
-    syncSlidingPill(group, false);
-    resizeObs?.observe(group);
-  };
-
-  document.querySelectorAll(PILL_GROUP_SEL).forEach((g) => {
-    observed.add(g);
-    syncSlidingPill(g, true);
-    resizeObs?.observe(g);
-  });
-
-  // Snapshot ALL visible pill groups right before click handlers potentially re-render via innerHTML
-  const snapshotBeforeInteract = () => {
-    document.querySelectorAll(PILL_GROUP_SEL).forEach(recordPillRect);
-  };
-  document.addEventListener("pointerdown", snapshotBeforeInteract, true);
-  document.addEventListener("click", snapshotBeforeInteract, true);
-
-  if (typeof MutationObserver !== "undefined" && document.body) {
-    const mutObs = new MutationObserver((muts) => {
-      for (const m of muts) {
-        if (
-          m.type === "attributes" &&
-          (m.attributeName === "class" ||
-            m.attributeName === "aria-pressed" ||
-            m.attributeName === "aria-selected")
-        ) {
-          const parent = m.target?.parentElement;
-          if (parent?.matches?.(PILL_GROUP_SEL)) {
-            syncSlidingPill(parent, false);
+  const groupMutObs =
+    typeof MutationObserver !== "undefined"
+      ? new MutationObserver((muts) => {
+          const dirty = new Set();
+          for (const m of muts) {
+            const g = m.target?.matches?.(PILL_GROUP_SEL)
+              ? m.target
+              : m.target?.parentElement?.matches?.(PILL_GROUP_SEL)
+              ? m.target.parentElement
+              : null;
+            if (g) dirty.add(g);
           }
-        } else if (m.type === "childList") {
-          for (const node of m.addedNodes) {
-            if (node.nodeType !== 1) continue;
-            if (node.matches?.(PILL_GROUP_SEL)) wireGroup(node);
-            else node.querySelectorAll?.(PILL_GROUP_SEL).forEach(wireGroup);
-          }
-          if (m.target?.matches?.(PILL_GROUP_SEL)) {
-            syncSlidingPill(m.target, false);
-          }
-        }
-      }
-    });
-    mutObs.observe(document.body, {
+          dirty.forEach((g) => syncSlidingPill(g, false));
+        })
+      : null;
+
+  const observeGroup = (group) => {
+    groupMutObs?.observe(group, {
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ["class", "aria-pressed", "aria-selected"],
     });
+    resizeObs?.observe(group);
+  };
+
+  const wireGroup = (group) => {
+    if (!group || observed.has(group)) return;
+    observed.add(group);
+    syncSlidingPill(group, false);
+    observeGroup(group);
+  };
+
+  document.querySelectorAll(PILL_GROUP_SEL).forEach((g) => {
+    observed.add(g);
+    syncSlidingPill(g, true);
+    observeGroup(g);
+  });
+
+  // Snapshot the interacted pill group right before click handlers potentially re-render via innerHTML
+  const snapshotBeforeInteract = (e) => {
+    const grp = e.target?.closest?.(PILL_GROUP_SEL);
+    if (grp) recordPillRect(grp);
+  };
+  document.addEventListener("pointerdown", snapshotBeforeInteract, true);
+
+  if (typeof MutationObserver !== "undefined" && document.body) {
+    const bodyChildObs = new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const node of m.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.classList?.contains("fs-media-card") || node.classList?.contains("fs-req-row")) {
+            continue;
+          }
+          if (node.matches?.(PILL_GROUP_SEL)) wireGroup(node);
+          else if (node.childElementCount > 0) {
+            node.querySelectorAll?.(PILL_GROUP_SEL).forEach(wireGroup);
+          }
+        }
+      }
+    });
+    bodyChildObs.observe(document.body, { childList: true, subtree: true });
   }
 
   window.addEventListener("resize", () => {

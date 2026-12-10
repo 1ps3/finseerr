@@ -2,10 +2,127 @@ use crate::config::{normalize_base_url, ServerConfig};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{Mutex, Semaphore};
+use tokio::task::JoinSet;
 
 const TMDB_POSTER: &str = "https://image.tmdb.org/t/p/w342";
 const TMDB_BACKDROP: &str = "https://image.tmdb.org/t/p/w1280";
 const TMDB_PROFILE: &str = "https://image.tmdb.org/t/p/w185";
+
+static TMDB_RAW_CACHE: OnceLock<Mutex<HashMap<String, (Instant, Value)>>> = OnceLock::new();
+
+fn tmdb_raw_cache() -> &'static Mutex<HashMap<String, (Instant, Value)>> {
+    TMDB_RAW_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub async fn invalidate_caches() {
+    tmdb_raw_cache().lock().await.clear();
+}
+
+fn first_non_empty_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for k in keys {
+        if let Some(s) = obj.get(*k).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+            return Some(s);
+        }
+    }
+    None
+}
+
+fn extract_year_from_str(s: &str) -> Option<String> {
+    let yr: String = s.chars().take(4).collect();
+    if yr.len() == 4 && yr.chars().all(|c| c.is_ascii_digit()) {
+        Some(yr)
+    } else {
+        None
+    }
+}
+
+fn extract_media_status(media_info: Option<&Value>, is_4k: bool, default_status: u8) -> u8 {
+    let Some(m) = media_info else {
+        return default_status;
+    };
+    let s_hd = m.get("status").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+    let s_4k = m.get("status4k").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+    if is_4k && s_4k > 0 {
+        s_4k
+    } else {
+        let best = s_hd.max(s_4k);
+        if best > 0 { best } else { default_status }
+    }
+}
+
+fn extract_jellyfin_media_id(media_info: Option<&Value>) -> Option<String> {
+    media_info
+        .and_then(|m| first_non_empty_str(m, &["jellyfinMediaId", "jellyfinMediaId4k"]))
+        .map(|s| s.to_string())
+}
+
+fn utc_today_ymd() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    // Howard Hinnant civil_from_days algorithm (days since 1970-01-01)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let yr = if m <= 2 { y + 1 } else { y };
+    format!("{yr:04}-{m:02}-{d:02}")
+}
+
+async fn fetch_seerr_tmdb_detail_cached(
+    client: &Client,
+    base: &str,
+    cfg: &ServerConfig,
+    kind: &str,
+    tmdb_id: u64,
+) -> Option<Value> {
+    let cache_key = format!("{base}|{kind}|{tmdb_id}");
+    {
+        let cache = tmdb_raw_cache().lock().await;
+        if let Some((ts, val)) = cache.get(&cache_key) {
+            if ts.elapsed() < Duration::from_secs(1800) {
+                return Some(val.clone());
+            }
+        }
+    }
+
+    let r = apply_auth(client.get(format!("{base}/api/v1/{kind}/{tmdb_id}")), cfg)
+        .send()
+        .await
+        .ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    let val: Value = r.json().await.ok()?;
+    {
+        let mut cache = tmdb_raw_cache().lock().await;
+        if cache.len() >= 512 {
+            cache.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(1800));
+            if cache.len() >= 512 {
+                if let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, (ts, _))| *ts)
+                    .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+            }
+        }
+        cache.insert(cache_key, (Instant::now(), val.clone()));
+    }
+    Some(val)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,14 +273,12 @@ pub async fn sign_in(
     let cookie = cookies.join("; ");
 
     let data: Value = resp.json().await.unwrap_or(Value::Null);
-    let display_name = data
-        .get("displayName")
-        .or_else(|| data.get("jellyfinUsername"))
-        .or_else(|| data.get("username"))
-        .or_else(|| data.get("email"))
-        .and_then(|x| x.as_str())
-        .unwrap_or(uname)
-        .to_string();
+    let display_name = first_non_empty_str(
+        &data,
+        &["displayName", "jellyfinUsername", "username", "email"],
+    )
+    .unwrap_or(uname)
+    .to_string();
 
     Ok(SeerrAuthResult {
         cookie,
@@ -226,23 +341,12 @@ fn parse_discover_item(v: &Value) -> Option<SeerrMediaItem> {
         return None;
     }
 
-    let title = v
-        .get("title")
-        .or_else(|| v.get("name"))
-        .and_then(|x| x.as_str())
+    let title = first_non_empty_str(v, &["title", "name"])
         .unwrap_or("Untitled")
         .to_string();
 
-    let date_str = v
-        .get("releaseDate")
-        .or_else(|| v.get("firstAirDate"))
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
-    let year = if date_str.len() >= 4 {
-        Some(date_str[..4].to_string())
-    } else {
-        None
-    };
+    let date_str = first_non_empty_str(v, &["releaseDate", "firstAirDate"]).unwrap_or("");
+    let year = extract_year_from_str(date_str);
 
     let rating = v.get("voteAverage").and_then(|x| x.as_f64());
     let overview = v
@@ -263,15 +367,8 @@ fn parse_discover_item(v: &Value) -> Option<SeerrMediaItem> {
         .map(|p| format!("{TMDB_BACKDROP}{p}"));
 
     let media_info = v.get("mediaInfo");
-    let media_status = media_info
-        .and_then(|m| m.get("status"))
-        .and_then(|x| x.as_u64())
-        .unwrap_or(1) as u8;
-    let jellyfin_media_id = media_info
-        .and_then(|m| m.get("jellyfinMediaId").or_else(|| m.get("jellyfinMediaId4k")))
-        .and_then(|x| x.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+    let media_status = extract_media_status(media_info, false, 1);
+    let jellyfin_media_id = extract_jellyfin_media_id(media_info);
 
     Some(SeerrMediaItem {
         tmdb_id,
@@ -293,11 +390,12 @@ pub async fn test_connection(client: &Client, cfg: &ServerConfig) -> Result<Seer
         return Err("Configure Seerr URL and sign in (or enter an API Key) first".to_string());
     }
 
-    // Verify credentials against /auth/me (works for both session cookies and API keys)
-    let me_resp = apply_auth(client.get(format!("{base}/api/v1/auth/me")), cfg)
-        .send()
-        .await
-        .map_err(|e| format!("Cannot reach Seerr: {e}"))?;
+    // Verify credentials against /auth/me and fetch /status concurrently
+    let (me_res, status_res) = tokio::join!(
+        apply_auth(client.get(format!("{base}/api/v1/auth/me")), cfg).send(),
+        apply_auth(client.get(format!("{base}/api/v1/status")), cfg).send(),
+    );
+    let me_resp = me_res.map_err(|e| format!("Cannot reach Seerr: {e}"))?;
     if !me_resp.status().is_success() {
         return Err(format!(
             "Seerr authentication failed (HTTP {}) — sign in again or check API key",
@@ -305,19 +403,14 @@ pub async fn test_connection(client: &Client, cfg: &ServerConfig) -> Result<Seer
         ));
     }
     let me_val: Value = me_resp.json().await.unwrap_or(Value::Null);
-    let user = me_val
-        .get("displayName")
-        .or_else(|| me_val.get("jellyfinUsername"))
-        .or_else(|| me_val.get("username"))
-        .or_else(|| me_val.get("email"))
-        .and_then(|x| x.as_str())
-        .unwrap_or(&cfg.seerr_user)
-        .to_string();
+    let user = first_non_empty_str(
+        &me_val,
+        &["displayName", "jellyfinUsername", "username", "email"],
+    )
+    .unwrap_or(&cfg.seerr_user)
+    .to_string();
 
-    let status_val: Value = match apply_auth(client.get(format!("{base}/api/v1/status")), cfg)
-        .send()
-        .await
-    {
+    let status_val: Value = match status_res {
         Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
         _ => Value::Null,
     };
@@ -390,16 +483,28 @@ pub async fn get_discover(
             let joined = gids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
             params.push(("genre", joined));
         }
-        if let Some(era) = era_list.first() {
+        let mut min_gte: Option<&str> = None;
+        let mut max_lte: Option<&str> = None;
+        for era in era_list {
             if let Some((gte, lte, _, _)) = era_date_bounds(era) {
-                if is_tv {
-                    params.push(("firstAirDateGte", gte.to_string()));
-                    params.push(("firstAirDateLte", lte.to_string()));
-                } else {
-                    params.push(("primaryReleaseDateGte", gte.to_string()));
-                    params.push(("primaryReleaseDateLte", lte.to_string()));
+                if min_gte.map_or(true, |cur| gte < cur) {
+                    min_gte = Some(gte);
+                }
+                if max_lte.map_or(true, |cur| lte > cur) {
+                    max_lte = Some(lte);
                 }
             }
+        }
+        if let (Some(gte), Some(lte)) = (min_gte, max_lte) {
+            if is_tv {
+                params.push(("firstAirDateGte", gte.to_string()));
+                params.push(("firstAirDateLte", lte.to_string()));
+            } else {
+                params.push(("primaryReleaseDateGte", gte.to_string()));
+                params.push(("primaryReleaseDateLte", lte.to_string()));
+            }
+        } else if category == "upcoming" && !is_tv {
+            params.push(("primaryReleaseDateGte", utc_today_ymd()));
         }
         if let Some(r) = min_rating {
             if r > 0.0 {
@@ -433,17 +538,36 @@ pub async fn get_discover(
             }
         }
     }
-    // Soft keyword boost/filter when sub-genres are selected (only filter if we still get >= 4 results)
-    if has_filters && genre_list.iter().any(|g| subgenre_keywords(g).is_some()) {
+    // Filter by exact selected eras when multiple disjoint eras were chosen
+    if era_list.len() > 1 {
+        let era_bounds: Vec<(u32, u32)> = era_list
+            .iter()
+            .filter_map(|e| era_date_bounds(e).map(|(_, _, y0, y1)| (y0, y1)))
+            .collect();
+        if !era_bounds.is_empty() {
+            items.retain(|it| {
+                let yr = it
+                    .year
+                    .as_deref()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                yr == 0 || era_bounds.iter().any(|(y0, y1)| yr >= *y0 && yr <= *y1)
+            });
+        }
+    }
+    // Soft keyword boost/filter when sub-genres are selected (only check actual sub-genres so regular genres don't short-circuit)
+    let sub_kw_groups: Vec<&[&str]> = genre_list
+        .iter()
+        .filter_map(|g| subgenre_keywords(g))
+        .collect();
+    if has_filters && !sub_kw_groups.is_empty() {
         let sub_filtered: Vec<SeerrMediaItem> = items
             .iter()
             .filter(|it| {
                 let hay = format!("{} {}", it.title, it.overview).to_lowercase();
-                genre_list.iter().any(|g| {
-                    subgenre_keywords(g)
-                        .map(|kws| kws.iter().any(|kw| hay.contains(kw)))
-                        .unwrap_or(true)
-                })
+                sub_kw_groups
+                    .iter()
+                    .any(|kws| kws.iter().any(|kw| hay.contains(kw)))
             })
             .cloned()
             .collect();
@@ -540,11 +664,14 @@ pub async fn get_requests(
         .cloned()
         .unwrap_or_default();
 
+    let cfg_arc = Arc::new(cfg.clone());
+    let sem = Arc::new(Semaphore::new(8));
     let mut handles = Vec::with_capacity(results.len());
     for req in results {
         let c = client.clone();
         let b = base.clone();
-        let cfg_clone = cfg.clone();
+        let cfg_ref = Arc::clone(&cfg_arc);
+        let sem_ref = Arc::clone(&sem);
         handles.push(tokio::spawn(async move {
             let request_id = req.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
             let request_status = req.get("status").and_then(|x| x.as_u64()).unwrap_or(1) as u8;
@@ -557,12 +684,8 @@ pub async fn get_requests(
             let requested_by = req
                 .get("requestedBy")
                 .and_then(|u| {
-                    u.get("displayName")
-                        .or_else(|| u.get("jellyfinUsername"))
-                        .or_else(|| u.get("username"))
-                        .or_else(|| u.get("email"))
+                    first_non_empty_str(u, &["displayName", "jellyfinUsername", "username", "email"])
                 })
-                .and_then(|x| x.as_str())
                 .unwrap_or("User")
                 .to_string();
 
@@ -576,15 +699,8 @@ pub async fn get_requests(
                 .and_then(|x| x.as_str())
                 .unwrap_or("movie")
                 .to_string();
-            let media_status = media
-                .and_then(|m| m.get("status"))
-                .and_then(|x| x.as_u64())
-                .unwrap_or(2) as u8;
-            let jellyfin_media_id = media
-                .and_then(|m| m.get("jellyfinMediaId").or_else(|| m.get("jellyfinMediaId4k")))
-                .and_then(|x| x.as_str())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
+            let media_status = extract_media_status(media, is_4k, 2);
+            let jellyfin_media_id = extract_jellyfin_media_id(media);
 
             let mut title = format!("TMDB #{tmdb_id}");
             let mut year = None;
@@ -594,44 +710,28 @@ pub async fn get_requests(
 
             if tmdb_id > 0 {
                 let kind = if media_type == "tv" { "tv" } else { "movie" };
-                if let Ok(r) = apply_auth(c.get(format!("{b}/api/v1/{kind}/{tmdb_id}")), &cfg_clone)
-                    .send()
-                    .await
-                {
-                    if r.status().is_success() {
-                        if let Ok(d) = r.json::<Value>().await {
-                            if let Some(t) = d
-                                .get("title")
-                                .or_else(|| d.get("name"))
-                                .and_then(|x| x.as_str())
-                            {
-                                title = t.to_string();
-                            }
-                            let ds = d
-                                .get("releaseDate")
-                                .or_else(|| d.get("firstAirDate"))
-                                .and_then(|x| x.as_str())
-                                .unwrap_or("");
-                            if ds.len() >= 4 {
-                                year = Some(ds[..4].to_string());
-                            }
-                            overview = d
-                                .get("overview")
-                                .and_then(|x| x.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            poster_url = d
-                                .get("posterPath")
-                                .and_then(|x| x.as_str())
-                                .filter(|s| !s.is_empty())
-                                .map(|p| format!("{TMDB_POSTER}{p}"));
-                            backdrop_url = d
-                                .get("backdropPath")
-                                .and_then(|x| x.as_str())
-                                .filter(|s| !s.is_empty())
-                                .map(|p| format!("{TMDB_BACKDROP}{p}"));
-                        }
+                let _permit = sem_ref.acquire().await.ok();
+                if let Some(d) = fetch_seerr_tmdb_detail_cached(&c, &b, &cfg_ref, kind, tmdb_id).await {
+                    if let Some(t) = first_non_empty_str(&d, &["title", "name"]) {
+                        title = t.to_string();
                     }
+                    let ds = first_non_empty_str(&d, &["releaseDate", "firstAirDate"]).unwrap_or("");
+                    year = extract_year_from_str(ds);
+                    overview = d
+                        .get("overview")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    poster_url = d
+                        .get("posterPath")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|p| format!("{TMDB_POSTER}{p}"));
+                    backdrop_url = d
+                        .get("backdropPath")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|p| format!("{TMDB_BACKDROP}{p}"));
                 }
             }
 
@@ -698,23 +798,12 @@ pub async fn get_media_detail(
         .await
         .map_err(|e| format!("Invalid Seerr details payload: {e}"))?;
 
-    let title = d
-        .get("title")
-        .or_else(|| d.get("name"))
-        .and_then(|x| x.as_str())
+    let title = first_non_empty_str(&d, &["title", "name"])
         .unwrap_or("Untitled")
         .to_string();
 
-    let ds = d
-        .get("releaseDate")
-        .or_else(|| d.get("firstAirDate"))
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
-    let year = if ds.len() >= 4 {
-        Some(ds[..4].to_string())
-    } else {
-        None
-    };
+    let ds = first_non_empty_str(&d, &["releaseDate", "firstAirDate"]).unwrap_or("");
+    let year = extract_year_from_str(ds);
 
     let release_status = d
         .get("status")
@@ -760,15 +849,8 @@ pub async fn get_media_detail(
         .map(|p| format!("{TMDB_BACKDROP}{p}"));
 
     let media_info = d.get("mediaInfo");
-    let media_status = media_info
-        .and_then(|m| m.get("status"))
-        .and_then(|x| x.as_u64())
-        .unwrap_or(1) as u8;
-    let jellyfin_media_id = media_info
-        .and_then(|m| m.get("jellyfinMediaId").or_else(|| m.get("jellyfinMediaId4k")))
-        .and_then(|x| x.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+    let media_status = extract_media_status(media_info, false, 1);
+    let jellyfin_media_id = extract_jellyfin_media_id(media_info);
 
     let season_count = d
         .get("numberOfSeasons")
@@ -1014,8 +1096,8 @@ pub async fn get_era_trailers(
         return Err("Seerr is not configured".to_string());
     }
 
-    let start_year = target_year.saturating_sub(1).max(1950);
-    let end_year = target_year + 1;
+    let start_year = target_year.saturating_sub(1).max(1900).min(target_year);
+    let end_year = target_year.saturating_add(1);
     let gte = format!("{target_year}-01-01");
     let lte = format!("{end_year}-12-31");
     let fallback_gte = format!("{start_year}-01-01");
@@ -1077,10 +1159,7 @@ pub async fn get_era_trailers(
                             if yr_num > 0 && (yr_num < start_year || yr_num > end_year) {
                                 continue;
                             }
-                            let title = v
-                                .get("title")
-                                .or_else(|| v.get("name"))
-                                .and_then(|x| x.as_str())
+                            let title = first_non_empty_str(v, &["title", "name"])
                                 .unwrap_or("Feature Preview")
                                 .to_string();
                             let yr_str = if yr_num > 0 {
@@ -1102,21 +1181,18 @@ pub async fn get_era_trailers(
         }
     }
 
-    // Fetch YouTube trailer keys for candidates in parallel
+    // Fetch YouTube trailer keys for candidates in parallel (bounded concurrency + cached TMDB details)
+    let cfg_arc = Arc::new(cfg.clone());
+    let sem = Arc::new(Semaphore::new(8));
     let mut handles = Vec::with_capacity(candidate_ids.len());
     for (tmdb_id, fallback_title, fallback_year) in candidate_ids {
         let c = client.clone();
         let b = base.clone();
-        let cfg_clone = cfg.clone();
+        let cfg_ref = Arc::clone(&cfg_arc);
+        let sem_ref = Arc::clone(&sem);
         handles.push(tokio::spawn(async move {
-            let r = apply_auth(c.get(format!("{b}/api/v1/movie/{tmdb_id}")), &cfg_clone)
-                .send()
-                .await
-                .ok()?;
-            if !r.status().is_success() {
-                return None;
-            }
-            let d: Value = r.json().await.ok()?;
+            let _permit = sem_ref.acquire().await.ok();
+            let d = fetch_seerr_tmdb_detail_cached(&c, &b, &cfg_ref, "movie", tmdb_id).await?;
             let vids = d.get("relatedVideos")?.as_array()?;
 
             // Score all clean non-ASL / non-AD / non-gimmick trailers, Official Theatrical first
@@ -1175,15 +1251,8 @@ pub async fn get_era_trailers(
                 .filter(|s| !s.is_empty())
                 .map(|p| format!("{TMDB_POSTER}{p}"));
             let media_info = d.get("mediaInfo");
-            let media_status = media_info
-                .and_then(|m| m.get("status"))
-                .and_then(|x| x.as_u64())
-                .unwrap_or(1) as u8;
-            let jellyfin_media_id = media_info
-                .and_then(|m| m.get("jellyfinMediaId").or_else(|| m.get("jellyfinMediaId4k")))
-                .and_then(|x| x.as_str())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
+            let media_status = extract_media_status(media_info, false, 1);
+            let jellyfin_media_id = extract_jellyfin_media_id(media_info);
 
             Some(CinemaTrailerItem {
                 title,
@@ -1446,13 +1515,42 @@ fn evaluate_finder_candidate(
     Some((soft_hits, rule_hits))
 }
 
-/// Steam-style Tag & Rule Matcher:
-/// - `must_genres`: 100% required (double-clicked genres)
-/// - `match_genres`: at least half (`ceil(M / 2)`) required (single-clicked genres)
-/// - `exclude_genres`: strictly excluded (right-clicked genres)
-/// - `must_eras` & `must_acclaimed`: always strictly enforced AND pre-filtered on Seerr/TMDB!
+struct ScoredFinderCandidate {
+    tmdb_id: Option<u64>,
+    jf_id: Option<String>,
+    title: String,
+    year: Option<String>,
+    overview: String,
+    rating: Option<f64>,
+    poster_url: Option<String>,
+    backdrop_url: Option<String>,
+    media_status: u8,
+    genres: Vec<String>,
+    soft_hits: Vec<String>,
+    rule_hits: Vec<String>,
+}
+
+fn pick_weighted_index(candidates: &[ScoredFinderCandidate], required_matches: usize, rng_val: u64) -> usize {
+    let weights: Vec<u64> = candidates
+        .iter()
+        .map(|c| {
+            let bonus = (c.soft_hits.len().saturating_sub(required_matches) as u64) + 1;
+            bonus * bonus
+        })
+        .collect();
+    let total_weight: u64 = weights.iter().sum::<u64>().max(1);
+    let mut ticket = rng_val % total_weight;
+    for (i, w) in weights.iter().enumerate() {
+        if ticket < *w {
+            return i;
+        }
+        ticket -= *w;
+    }
+    0
+}
+
 #[allow(clippy::too_many_arguments)]
-pub async fn find_random_movie_by_tags(
+async fn collect_finder_candidates(
     client: &Client,
     cfg: &ServerConfig,
     match_genres: &[String],
@@ -1460,49 +1558,25 @@ pub async fn find_random_movie_by_tags(
     exclude_genres: &[String],
     must_eras: &[String],
     must_acclaimed: bool,
-    scope: &str, // "all" | "download" | "library"
+    scope: &str,
     exclude_keys: &[String],
     library_candidates: Vec<crate::jellyfin::LibraryFinderCandidate>,
-    tmdb_map: &std::collections::HashMap<String, String>,
-) -> Result<RandomMovieMatch, String> {
+    tmdb_map: &HashMap<String, String>,
+    seed: &mut u64,
+) -> (Vec<ScoredFinderCandidate>, usize) {
     let soft_total = match_genres.len();
-    let required_matches = if soft_total == 0 {
-        0
-    } else {
-        (soft_total + 1) / 2
-    };
+    let required_matches = if soft_total == 0 { 0 } else { (soft_total + 1) / 2 };
+    let excluded: HashSet<&str> = exclude_keys.iter().map(|s| s.as_str()).collect();
 
-    let excluded: std::collections::HashSet<&str> =
-        exclude_keys.iter().map(|s| s.as_str()).collect();
-
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x517C_C1B7_2722_0A95);
     let mut next_rand = || -> u64 {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
     };
 
-    struct ScoredCandidate {
-        tmdb_id: Option<u64>,
-        jf_id: Option<String>,
-        title: String,
-        year: Option<String>,
-        overview: String,
-        rating: Option<f64>,
-        poster_url: Option<String>,
-        backdrop_url: Option<String>,
-        media_status: u8,
-        genres: Vec<String>,
-        soft_hits: Vec<String>,
-        rule_hits: Vec<String>,
-    }
-
-    let mut candidates: Vec<ScoredCandidate> = Vec::new();
-    let mut seen_keys = std::collections::HashSet::new();
+    let mut candidates: Vec<ScoredFinderCandidate> = Vec::new();
+    let mut seen_keys = HashSet::new();
 
     // 1. Score Jellyfin Library movies first (always available for "library" & "all" scopes!)
     if scope != "download" {
@@ -1529,7 +1603,7 @@ pub async fn find_random_movie_by_tags(
                 lc.rating,
                 None,
             ) {
-                candidates.push(ScoredCandidate {
+                candidates.push(ScoredFinderCandidate {
                     tmdb_id: lc.tmdb_id,
                     jf_id: Some(lc.id),
                     title: lc.title,
@@ -1547,7 +1621,7 @@ pub async fn find_random_movie_by_tags(
         }
     }
 
-    // 2. Query Seerr / TMDB discover with server-side Must-Genre, Date-Range, and 7.5+ Rating pre-filters!
+    // 2. Query Seerr / TMDB discover CONCURRENTLY via JoinSet (deduplicating identical query params)
     let base = normalize_base_url(&cfg.seerr_url);
     if scope != "library" && !base.is_empty() && has_seerr_auth(cfg) {
         let must_gids: Vec<u64> = must_genres
@@ -1560,10 +1634,6 @@ pub async fn find_random_movie_by_tags(
             .collect();
 
         let discover_url = format!("{base}/api/v1/discover/movies");
-        let mut req_futures = Vec::new();
-
-        // 8 parallel slots: Slots 0 & 1 always guarantee page 1 & page 2 (so tight niche combos never miss!),
-        // while Slots 2..7 sample deeper pages across chosen eras and soft-match genres.
         let has_tight_constraints =
             !must_gids.is_empty() || !must_eras.is_empty() || must_acclaimed;
         let max_rand_page: u64 = if must_gids.len() >= 2 || (has_tight_constraints && !soft_gids.is_empty()) {
@@ -1574,6 +1644,10 @@ pub async fn find_random_movie_by_tags(
             10
         };
 
+        let mut seen_queries: HashSet<String> = HashSet::new();
+        let mut set = JoinSet::new();
+        let cfg_arc = Arc::new(cfg.clone());
+
         for slot in 0..8usize {
             let page_num = match slot {
                 0 => 1,
@@ -1582,7 +1656,6 @@ pub async fn find_random_movie_by_tags(
             };
             let page_str = page_num.to_string();
 
-            // Combine all `must_genres` (comma-AND in TMDB) + optionally 1 seeded `match_genre`
             let mut query_gids = must_gids.clone();
             if !soft_gids.is_empty() && (slot < 6 || must_gids.is_empty()) {
                 let sg = soft_gids[slot % soft_gids.len()];
@@ -1591,7 +1664,7 @@ pub async fn find_random_movie_by_tags(
                 }
             }
 
-            let mut params: Vec<(&str, String)> = vec![("page", page_str)];
+            let mut params: Vec<(&'static str, String)> = vec![("page", page_str)];
             if !query_gids.is_empty() {
                 let joined = query_gids
                     .iter()
@@ -1612,157 +1685,137 @@ pub async fn find_random_movie_by_tags(
                 params.push(("voteCountGte", "40".to_string()));
             }
 
-            let req = apply_auth(client.get(&discover_url), cfg).query(&params);
-            req_futures.push(req.send());
+            let sig = params
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("&");
+            if !seen_queries.insert(sig) {
+                continue;
+            }
+
+            let c = client.clone();
+            let u = discover_url.clone();
+            let cfg_ref = Arc::clone(&cfg_arc);
+            set.spawn(async move {
+                let resp = apply_auth(c.get(&u), &cfg_ref).query(&params).send().await.ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                resp.json::<Value>().await.ok()
+            });
         }
 
-        for fut in req_futures {
-            if let Ok(resp) = fut.await {
-                if resp.status().is_success() {
-                    if let Ok(val) = resp.json::<Value>().await {
-                        if let Some(arr) = val.get("results").and_then(|a| a.as_array()) {
-                            for v in arr {
-                                let Some(tmdb_id) = v.get("id").and_then(|x| x.as_u64()) else {
-                                    continue;
-                                };
-                                let key = format!("tmdb:{tmdb_id}");
-                                if excluded.contains(key.as_str()) || !seen_keys.insert(key) {
-                                    continue;
+        while let Some(joined) = set.join_next().await {
+            let Ok(Some(val)) = joined else {
+                continue;
+            };
+            if let Some(arr) = val.get("results").and_then(|a| a.as_array()) {
+                for v in arr {
+                    let Some(tmdb_id) = v.get("id").and_then(|x| x.as_u64()) else {
+                        continue;
+                    };
+                    let key = format!("tmdb:{tmdb_id}");
+                    if excluded.contains(key.as_str()) || !seen_keys.insert(key) {
+                        continue;
+                    }
+
+                    let media_info = v.get("mediaInfo");
+                    let media_status = extract_media_status(media_info, false, 1);
+                    let jf_id = extract_jellyfin_media_id(media_info)
+                        .or_else(|| tmdb_map.get(&format!("movie:{tmdb_id}")).cloned());
+
+                    let is_in_library = jf_id.is_some() || media_status == 5;
+                    if scope == "download" && is_in_library {
+                        continue;
+                    }
+
+                    let mut genres = Vec::new();
+                    if let Some(gids) = v.get("genreIds").and_then(|a| a.as_array()) {
+                        for gid_v in gids {
+                            if let Some(gid) = gid_v.as_u64() {
+                                if let Some(gname) = tmdb_genre_name_from_id(gid) {
+                                    genres.push(gname.to_string());
                                 }
-
-                                let media_info = v.get("mediaInfo");
-                                let media_status = media_info
-                                    .and_then(|m| m.get("status"))
-                                    .and_then(|x| x.as_u64())
-                                    .unwrap_or(1) as u8;
-                                let jf_id = media_info
-                                    .and_then(|m| {
-                                        m.get("jellyfinMediaId")
-                                            .or_else(|| m.get("jellyfinMediaId4k"))
-                                    })
-                                    .and_then(|x| x.as_str())
-                                    .filter(|s| !s.is_empty())
-                                    .map(|s| s.to_string())
-                                    .or_else(|| tmdb_map.get(&format!("movie:{tmdb_id}")).cloned());
-
-                                let is_in_library = jf_id.is_some() || media_status == 5;
-                                if scope == "download" && is_in_library {
-                                    continue;
-                                }
-
-                                let mut genres = Vec::new();
-                                if let Some(gids) = v.get("genreIds").and_then(|a| a.as_array()) {
-                                    for gid_v in gids {
-                                        if let Some(gid) = gid_v.as_u64() {
-                                            if let Some(gname) = tmdb_genre_name_from_id(gid) {
-                                                genres.push(gname.to_string());
-                                            }
-                                        }
-                                    }
-                                }
-
-                                let ds = v
-                                    .get("releaseDate")
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or("");
-                                let year_num = ds.get(..4).and_then(|y| y.parse::<u32>().ok());
-                                let year_str = year_num.map(|y| y.to_string());
-                                let rating = v.get("voteAverage").and_then(|x| x.as_f64());
-                                let vote_count = v.get("voteCount").and_then(|x| x.as_u64());
-
-                                let title = v
-                                    .get("title")
-                                    .or_else(|| v.get("name"))
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or("Untitled")
-                                    .to_string();
-                                let overview = v
-                                    .get("overview")
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-
-                                let Some((soft_hits, rule_hits)) = evaluate_finder_candidate(
-                                    match_genres,
-                                    must_genres,
-                                    exclude_genres,
-                                    must_eras,
-                                    must_acclaimed,
-                                    required_matches,
-                                    &genres,
-                                    &title,
-                                    &overview,
-                                    year_num,
-                                    rating,
-                                    vote_count,
-                                ) else {
-                                    continue;
-                                };
-
-                                let poster_url = v
-                                    .get("posterPath")
-                                    .and_then(|x| x.as_str())
-                                    .filter(|s| !s.is_empty())
-                                    .map(|p| format!("{TMDB_POSTER}{p}"));
-                                let backdrop_url = v
-                                    .get("backdropPath")
-                                    .and_then(|x| x.as_str())
-                                    .filter(|s| !s.is_empty())
-                                    .map(|p| format!("{TMDB_BACKDROP}{p}"));
-
-                                candidates.push(ScoredCandidate {
-                                    tmdb_id: Some(tmdb_id),
-                                    jf_id,
-                                    title,
-                                    year: year_str,
-                                    overview,
-                                    rating,
-                                    poster_url,
-                                    backdrop_url,
-                                    media_status: if is_in_library { 5 } else { media_status },
-                                    genres,
-                                    soft_hits,
-                                    rule_hits,
-                                });
                             }
                         }
                     }
+
+                    let ds = v.get("releaseDate").and_then(|x| x.as_str()).unwrap_or("");
+                    let year_num = extract_year_from_str(ds).and_then(|y| y.parse::<u32>().ok());
+                    let year_str = year_num.map(|y| y.to_string());
+                    let rating = v.get("voteAverage").and_then(|x| x.as_f64());
+                    let vote_count = v.get("voteCount").and_then(|x| x.as_u64());
+
+                    let title = first_non_empty_str(v, &["title", "name"])
+                        .unwrap_or("Untitled")
+                        .to_string();
+                    let overview = v
+                        .get("overview")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+
+                    let Some((soft_hits, rule_hits)) = evaluate_finder_candidate(
+                        match_genres,
+                        must_genres,
+                        exclude_genres,
+                        must_eras,
+                        must_acclaimed,
+                        required_matches,
+                        &genres,
+                        &title,
+                        &overview,
+                        year_num,
+                        rating,
+                        vote_count,
+                    ) else {
+                        continue;
+                    };
+
+                    let poster_url = v
+                        .get("posterPath")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|p| format!("{TMDB_POSTER}{p}"));
+                    let backdrop_url = v
+                        .get("backdropPath")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|p| format!("{TMDB_BACKDROP}{p}"));
+
+                    candidates.push(ScoredFinderCandidate {
+                        tmdb_id: Some(tmdb_id),
+                        jf_id,
+                        title,
+                        year: year_str,
+                        overview,
+                        rating,
+                        poster_url,
+                        backdrop_url,
+                        media_status: if is_in_library { 5 } else { media_status },
+                        genres,
+                        soft_hits,
+                        rule_hits,
+                    });
                 }
             }
         }
     }
 
-    if candidates.is_empty() {
-        return Err(if !exclude_keys.is_empty() {
-            "No more unseen movies matched your strict rules — click Clear or loosen a ★ Must tag!".to_string()
-        } else {
-            "No movies matched all of your ★ Must / Era / 7.5+ rules — try loosening a ★ Must genre to Match.".to_string()
-        });
-    }
+    (candidates, required_matches)
+}
 
-    let pool_count = candidates.len();
-
-    // Weighted random pick: movies matching MORE of your soft Match genres get extra lottery tickets
-    let weights: Vec<u64> = candidates
-        .iter()
-        .map(|c| {
-            let bonus = (c.soft_hits.len().saturating_sub(required_matches) as u64) + 1;
-            bonus * bonus
-        })
-        .collect();
-    let total_weight: u64 = weights.iter().sum::<u64>().max(1);
-    let mut ticket = next_rand() % total_weight;
-    let mut chosen_idx = 0usize;
-    for (i, w) in weights.iter().enumerate() {
-        if ticket < *w {
-            chosen_idx = i;
-            break;
-        }
-        ticket -= *w;
-    }
-
-    let chosen = candidates.swap_remove(chosen_idx);
-
+async fn enrich_finder_candidate(
+    client: &Client,
+    cfg: &ServerConfig,
+    chosen: ScoredFinderCandidate,
+    must_genres: Vec<String>,
+    soft_total: usize,
+    required_matches: usize,
+    pool_count: usize,
+) -> RandomMovieMatch {
+    let base = normalize_base_url(&cfg.seerr_url);
     let mut tagline = None;
     let mut runtime_minutes = None;
     let mut trailer_key = None;
@@ -1774,34 +1827,81 @@ pub async fn find_random_movie_by_tags(
 
     if let Some(tid) = chosen.tmdb_id {
         if !base.is_empty() && has_seerr_auth(cfg) {
-            if let Ok(det) = get_media_detail(client, cfg, "movie", tid).await {
-                tagline = det.tagline;
-                runtime_minutes = det.runtime_minutes;
-                if !det.genres.is_empty() {
-                    genres = det.genres;
+            // Single cached /api/v1/movie/{id} call (skips the unused /recommendations call)
+            if let Some(d) = fetch_seerr_tmdb_detail_cached(client, &base, cfg, "movie", tid).await {
+                tagline = d
+                    .get("tagline")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                runtime_minutes = d
+                    .get("runtime")
+                    .and_then(|x| x.as_u64())
+                    .map(|m| m as u32)
+                    .filter(|m| *m > 0);
+                if let Some(arr) = d.get("genres").and_then(|a| a.as_array()) {
+                    let parsed_genres: Vec<String> = arr
+                        .iter()
+                        .filter_map(|g| g.get("name").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                        .collect();
+                    if !parsed_genres.is_empty() {
+                        genres = parsed_genres;
+                    }
                 }
-                if det.media_status > media_status {
-                    media_status = det.media_status;
+                let det_status = extract_media_status(d.get("mediaInfo"), false, 1);
+                if det_status > media_status {
+                    media_status = det_status;
                 }
                 if jf_id.is_none() {
-                    jf_id = det.jellyfin_media_id;
+                    jf_id = extract_jellyfin_media_id(d.get("mediaInfo"));
                 }
-                if let Some(tr) = det.trailers.first() {
-                    trailer_key = Some(tr.key.clone());
-                    trailer_url = Some(tr.url.clone());
-                    trailer_fallback_keys = det
-                        .trailers
-                        .iter()
-                        .skip(1)
-                        .take(3)
-                        .map(|t| t.key.clone())
-                        .collect();
+                if let Some(vids) = d.get("relatedVideos").and_then(|a| a.as_array()) {
+                    let mut ranked: Vec<(i32, String, String)> = Vec::new();
+                    for v in vids {
+                        let site = v.get("site").and_then(|x| x.as_str()).unwrap_or("");
+                        if !site.eq_ignore_ascii_case("YouTube") {
+                            continue;
+                        }
+                        let key = v.get("key").and_then(|x| x.as_str()).unwrap_or("").trim();
+                        if key.is_empty() {
+                            continue;
+                        }
+                        let vtype = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                        let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("Trailer");
+                        let is_official = v.get("official").and_then(|x| x.as_bool());
+                        let size_h = v.get("size").and_then(|x| x.as_u64());
+                        let Some(score) = crate::trailers::score_metadata_trailer_entry(
+                            name,
+                            vtype,
+                            is_official,
+                            size_h,
+                        ) else {
+                            continue;
+                        };
+                        let url = v
+                            .get("url")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={key}"));
+                        ranked.push((score, key.to_string(), url));
+                    }
+                    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+                    if let Some((_, first_key, first_url)) = ranked.first() {
+                        trailer_key = Some(first_key.clone());
+                        trailer_url = Some(first_url.clone());
+                        trailer_fallback_keys = ranked
+                            .iter()
+                            .skip(1)
+                            .take(3)
+                            .map(|(_, k, _)| k.clone())
+                            .collect();
+                    }
                 }
             }
         }
     }
 
-    Ok(RandomMovieMatch {
+    RandomMovieMatch {
         tmdb_id: chosen.tmdb_id,
         jellyfin_media_id: jf_id,
         title: chosen.title,
@@ -1815,7 +1915,7 @@ pub async fn find_random_movie_by_tags(
         media_status,
         genres,
         matched_tags: chosen.soft_hits,
-        matched_must_genres: must_genres.to_vec(),
+        matched_must_genres: must_genres,
         matched_rules: chosen.rule_hits,
         total_selected_tags: soft_total,
         required_matches,
@@ -1823,11 +1923,79 @@ pub async fn find_random_movie_by_tags(
         trailer_key,
         trailer_url,
         trailer_fallback_keys,
-    })
+    }
+}
+
+/// Steam-style Tag & Rule Matcher:
+/// - `must_genres`: 100% required (double-clicked genres)
+/// - `match_genres`: at least half (`ceil(M / 2)`) required (single-clicked genres)
+/// - `exclude_genres`: strictly excluded (right-clicked genres)
+/// - `must_eras` & `must_acclaimed`: always strictly enforced AND pre-filtered on Seerr/TMDB!
+#[allow(clippy::too_many_arguments)]
+pub async fn find_random_movie_by_tags(
+    client: &Client,
+    cfg: &ServerConfig,
+    match_genres: &[String],
+    must_genres: &[String],
+    exclude_genres: &[String],
+    must_eras: &[String],
+    must_acclaimed: bool,
+    scope: &str, // "all" | "download" | "library"
+    exclude_keys: &[String],
+    library_candidates: Vec<crate::jellyfin::LibraryFinderCandidate>,
+    tmdb_map: &HashMap<String, String>,
+) -> Result<RandomMovieMatch, String> {
+    let mut seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x517C_C1B7_2722_0A95);
+
+    let (mut candidates, required_matches) = collect_finder_candidates(
+        client,
+        cfg,
+        match_genres,
+        must_genres,
+        exclude_genres,
+        must_eras,
+        must_acclaimed,
+        scope,
+        exclude_keys,
+        library_candidates,
+        tmdb_map,
+        &mut seed,
+    )
+    .await;
+
+    if candidates.is_empty() {
+        return Err(if !exclude_keys.is_empty() {
+            "No more unseen movies matched your strict rules — click Clear or loosen a ★ Must tag!".to_string()
+        } else {
+            "No movies matched all of your ★ Must / Era / 7.5+ rules — try loosening a ★ Must genre to Match.".to_string()
+        });
+    }
+
+    let pool_count = candidates.len();
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    let chosen_idx = pick_weighted_index(&candidates, required_matches, seed);
+    let chosen = candidates.swap_remove(chosen_idx);
+
+    Ok(enrich_finder_candidate(
+        client,
+        cfg,
+        chosen,
+        must_genres.to_vec(),
+        match_genres.len(),
+        required_matches,
+        pool_count,
+    )
+    .await)
 }
 
 /// Deals up to `count` (default 8) unique movies matching the user's exact Match/Must/Exclude/Era/7.5+
-/// rules for the head-to-head Showdown Bracket mini-game.
+/// rules for the head-to-head Showdown Bracket mini-game — builds the candidate pool ONCE and enriches
+/// all contenders concurrently.
 #[allow(clippy::too_many_arguments)]
 pub async fn find_movie_bracket_by_tags(
     client: &Client,
@@ -1840,40 +2008,76 @@ pub async fn find_movie_bracket_by_tags(
     scope: &str,
     count: usize,
     library_candidates: Vec<crate::jellyfin::LibraryFinderCandidate>,
-    tmdb_map: &std::collections::HashMap<String, String>,
+    tmdb_map: &HashMap<String, String>,
 ) -> Result<Vec<RandomMovieMatch>, String> {
     let target = count.clamp(2, 8);
-    let mut picked = Vec::with_capacity(target);
-    let mut exclude_keys: Vec<String> = Vec::new();
+    let mut seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x517C_C1B7_2722_0A95);
 
-    for _ in 0..target {
-        match find_random_movie_by_tags(
-            client,
-            cfg,
-            match_genres,
-            must_genres,
-            exclude_genres,
-            must_eras,
-            must_acclaimed,
-            scope,
-            &exclude_keys,
-            library_candidates.clone(),
-            tmdb_map,
-        )
-        .await
-        {
-            Ok(m) => {
-                let k = if let Some(tid) = m.tmdb_id {
-                    format!("tmdb:{tid}")
-                } else {
-                    format!("jf:{}", m.jellyfin_media_id.as_deref().unwrap_or(&m.title))
-                };
-                exclude_keys.push(k);
-                picked.push(m);
-            }
-            Err(_) => break,
+    let (mut candidates, required_matches) = collect_finder_candidates(
+        client,
+        cfg,
+        match_genres,
+        must_genres,
+        exclude_genres,
+        must_eras,
+        must_acclaimed,
+        scope,
+        &[],
+        library_candidates,
+        tmdb_map,
+        &mut seed,
+    )
+    .await;
+
+    if candidates.len() < 2 {
+        return Err("Not enough movies matched those strict rules to build a Showdown Bracket — try loosening a ★ Must filter!".to_string());
+    }
+
+    let pool_count = candidates.len();
+    let pick_count = target.min(candidates.len());
+    let mut selected = Vec::with_capacity(pick_count);
+    for _ in 0..pick_count {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let idx = pick_weighted_index(&candidates, required_matches, seed);
+        selected.push(candidates.swap_remove(idx));
+    }
+
+    let cfg_arc = Arc::new(cfg.clone());
+    let must_owned = must_genres.to_vec();
+    let soft_total = match_genres.len();
+    let mut set = JoinSet::new();
+    for (order_idx, cand) in selected.into_iter().enumerate() {
+        let c = client.clone();
+        let cfg_ref = Arc::clone(&cfg_arc);
+        let mg = must_owned.clone();
+        set.spawn(async move {
+            let enriched = enrich_finder_candidate(
+                &c,
+                &cfg_ref,
+                cand,
+                mg,
+                soft_total,
+                required_matches,
+                pool_count,
+            )
+            .await;
+            (order_idx, enriched)
+        });
+    }
+
+    let mut ordered: Vec<(usize, RandomMovieMatch)> = Vec::with_capacity(pick_count);
+    while let Some(joined) = set.join_next().await {
+        if let Ok(item) = joined {
+            ordered.push(item);
         }
     }
+    ordered.sort_by_key(|(idx, _)| *idx);
+    let picked: Vec<RandomMovieMatch> = ordered.into_iter().map(|(_, m)| m).collect();
 
     if picked.len() < 2 {
         return Err("Not enough movies matched those strict rules to build a Showdown Bracket — try loosening a ★ Must filter!".to_string());
@@ -1919,7 +2123,14 @@ pub async fn create_request(
         return Err(format!("Seerr request rejected ({status}): {text}"));
     }
 
-    resp.json::<Value>()
+    let val = resp
+        .json::<Value>()
         .await
-        .map_err(|e| format!("Invalid Seerr request response: {e}"))
+        .map_err(|e| format!("Invalid Seerr request response: {e}"))?;
+    let kind = if media_type == "tv" { "tv" } else { "movie" };
+    tmdb_raw_cache()
+        .lock()
+        .await
+        .remove(&format!("{base}|{kind}|{tmdb_id}"));
+    Ok(val)
 }

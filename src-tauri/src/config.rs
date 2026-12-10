@@ -3,10 +3,13 @@ use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex as StdMutex, OnceLock};
 use tauri::{AppHandle, Manager};
 
 pub static CONFIG_SAVE_GEN: AtomicU64 = AtomicU64::new(0);
 pub static LAYOUT_SAVE_GEN: AtomicU64 = AtomicU64::new(0);
+static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static CONFIG_IO_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -449,40 +452,74 @@ pub fn load_config(app: &AppHandle) -> AppConfig {
     AppConfig::default()
 }
 
-/// Crash-safe atomic save: write `.tmp` -> `sync_all()` -> backup `.bak` -> rename with retries.
+#[cfg(unix)]
+fn restrict_file_permissions(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o600);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+/// Crash-safe atomic save: serialized across callers, unique `.tmp` -> `sync_all()` -> backup `.bak` -> rename with retries.
 pub fn save_config_atomic(app: &AppHandle, cfg: &AppConfig) -> Result<(), String> {
+    let io_lock = CONFIG_IO_LOCK.get_or_init(|| StdMutex::new(()));
+    let _guard = io_lock.lock().unwrap_or_else(|e| e.into_inner());
+
     CONFIG_SAVE_GEN.fetch_add(1, Ordering::SeqCst);
+    let seq = CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = config_path(app).ok_or_else(|| "Unable to resolve app config directory".to_string())?;
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension(format!("json.{seq}.tmp"));
     let bak = path.with_extension("json.bak");
 
     let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("Serialize config failed: {e}"))?;
     {
         let mut f = File::create(&tmp).map_err(|e| format!("Create tmp config failed: {e}"))?;
-        f.write_all(json.as_bytes())
-            .map_err(|e| format!("Write tmp config failed: {e}"))?;
-        f.sync_all()
-            .map_err(|e| format!("Sync tmp config failed: {e}"))?;
+        #[cfg(unix)]
+        restrict_file_permissions(&tmp);
+        if let Err(e) = f.write_all(json.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Write tmp config failed: {e}"));
+        }
+        if let Err(e) = f.sync_all() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Sync tmp config failed: {e}"));
+        }
     }
 
     if path.exists() {
         let _ = std::fs::copy(&path, &bak);
+        #[cfg(unix)]
+        restrict_file_permissions(&bak);
     }
 
     let mut last_err = None;
     for _ in 0..4 {
         match std::fs::rename(&tmp, &path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                #[cfg(unix)]
+                restrict_file_permissions(&path);
+                return Ok(());
+            }
             Err(e) => {
                 last_err = Some(e);
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
         }
     }
+    let _ = std::fs::remove_file(&tmp);
     Err(format!(
         "Failed to finalize config.json: {}",
         last_err.map(|e| e.to_string()).unwrap_or_default()
     ))
+}
+
+/// Non-blocking async wrapper around `save_config_atomic` so Tokio worker threads never block on disk I/O.
+pub async fn save_config_atomic_async(app: AppHandle, cfg: AppConfig) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || save_config_atomic(&app, &cfg))
+        .await
+        .map_err(|e| format!("Config save task failed: {e}"))?
 }
 
 pub fn normalize_base_url(raw: &str) -> String {

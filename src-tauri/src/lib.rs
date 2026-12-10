@@ -7,8 +7,8 @@ mod trailers;
 mod updater;
 
 use config::{
-    load_config, normalize_base_url, save_config_atomic, AppConfig, JellyfinServer, SeerrServer,
-    ServerConfig, UiPrefs, WindowBounds, CONFIG_SAVE_GEN, LAYOUT_SAVE_GEN,
+    load_config, normalize_base_url, save_config_atomic_async, AppConfig, JellyfinServer,
+    SeerrServer, ServerConfig, UiPrefs, WindowBounds, CONFIG_SAVE_GEN, LAYOUT_SAVE_GEN,
 };
 use desktop_window::{
     current_window_mode_str, emit_window_state_if_changed, get_system_accent,
@@ -17,16 +17,19 @@ use desktop_window::{
     validate_window_position, CURRENT_WINDOW_IS_FULL,
 };
 use reqwest::Client;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Size, State, WebviewWindow, WindowEvent};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 pub static UI_SURFACE_ACTIVE: AtomicBool = AtomicBool::new(true);
 
 pub struct AppState {
-    pub config: Arc<Mutex<AppConfig>>,
+    pub config: Arc<RwLock<AppConfig>>,
     pub http: Client,
+    pub poster_sample_cache: Arc<Mutex<HashMap<String, (Instant, String)>>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -61,21 +64,21 @@ fn snapshot_window_bounds(window: &WebviewWindow) -> Option<WindowBoundsSnapshot
     })
 }
 
-fn schedule_debounced_config_save(app: AppHandle, cfg_arc: Arc<Mutex<AppConfig>>) {
+fn schedule_debounced_config_save(app: AppHandle, cfg_arc: Arc<RwLock<AppConfig>>) {
     let gen = CONFIG_SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
         if CONFIG_SAVE_GEN.load(Ordering::SeqCst) != gen {
             return;
         }
-        let snapshot = cfg_arc.lock().await.clone();
-        let _ = save_config_atomic(&app, &snapshot);
+        let snapshot = cfg_arc.read().await.clone();
+        let _ = save_config_atomic_async(app, snapshot).await;
     });
 }
 
 #[tauri::command]
 async fn get_app_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
-    Ok(state.config.lock().await.clone())
+    Ok(state.config.read().await.clone())
 }
 
 #[tauri::command]
@@ -84,22 +87,29 @@ async fn save_server_config(
     state: State<'_, AppState>,
     servers: ServerConfig,
 ) -> Result<AppConfig, String> {
-    let mut cfg = state.config.lock().await;
+    let mut cfg = state.config.write().await;
     cfg.servers.jellyfin_servers = servers.jellyfin_servers;
     cfg.servers.jellyfin_url = normalize_base_url(&servers.jellyfin_url);
     cfg.servers.jellyfin_token = servers.jellyfin_token.trim().to_string();
     cfg.servers.jellyfin_user_id = servers.jellyfin_user_id.trim().to_string();
     cfg.servers.jellyfin_username = servers.jellyfin_username.trim().to_string();
     cfg.servers.normalize_jellyfin_servers();
+    let deleting_all_seerr =
+        servers.seerr_servers.is_empty() && servers.seerr_url.trim().is_empty();
     cfg.servers.seerr_servers = servers.seerr_servers;
     cfg.servers.active_seerr_server_id = servers.active_seerr_server_id.trim().to_string();
     cfg.servers.seerr_url = normalize_base_url(&servers.seerr_url);
     cfg.servers.seerr_api_key = servers.seerr_api_key.trim().to_string();
-    if !servers.seerr_cookie.trim().is_empty() {
-        cfg.servers.seerr_cookie = servers.seerr_cookie.trim().to_string();
-    }
-    if !servers.seerr_user.trim().is_empty() {
-        cfg.servers.seerr_user = servers.seerr_user.trim().to_string();
+    if deleting_all_seerr {
+        cfg.servers.seerr_cookie.clear();
+        cfg.servers.seerr_user.clear();
+    } else {
+        if !servers.seerr_cookie.trim().is_empty() {
+            cfg.servers.seerr_cookie = servers.seerr_cookie.trim().to_string();
+        }
+        if !servers.seerr_user.trim().is_empty() {
+            cfg.servers.seerr_user = servers.seerr_user.trim().to_string();
+        }
     }
     cfg.servers.normalize_seerr_servers();
     cfg.servers.mpv_path = if servers.mpv_path.trim().is_empty() {
@@ -110,7 +120,9 @@ async fn save_server_config(
     cfg.servers.max_bitrate_mbps = servers.max_bitrate_mbps.clamp(2, 120);
     let snap = cfg.clone();
     drop(cfg);
-    save_config_atomic(&app, &snap)?;
+    jellyfin::invalidate_caches().await;
+    seerr::invalidate_caches().await;
+    save_config_atomic_async(app, snap.clone()).await?;
     Ok(snap)
 }
 
@@ -120,7 +132,7 @@ async fn update_ui_prefs(
     state: State<'_, AppState>,
     prefs: UiPrefs,
 ) -> Result<UiPrefs, String> {
-    let mut cfg = state.config.lock().await;
+    let mut cfg = state.config.write().await;
     cfg.ui.theme = prefs.theme;
     cfg.ui.active_tab = prefs.active_tab;
     cfg.ui.default_audio_language = if prefs.default_audio_language.trim().is_empty() {
@@ -137,6 +149,11 @@ async fn update_ui_prefs(
     cfg.ui.ice_cream_break = prefs.ice_cream_break;
     cfg.ui.ice_cream_break_percent = prefs.ice_cream_break_percent.min(100);
     cfg.ui.cinema_ambilight = prefs.cinema_ambilight;
+    cfg.ui.cinema_ambilight_mode = if prefs.cinema_ambilight_mode.trim().is_empty() {
+        "basic".to_string()
+    } else {
+        prefs.cinema_ambilight_mode.trim().to_string()
+    };
     cfg.ui.skip_intro_and_up_next = prefs.skip_intro_and_up_next;
     cfg.ui.collect_ticket_stubs = prefs.collect_ticket_stubs;
     cfg.ui.compact_lock_aspect = prefs.compact_lock_aspect;
@@ -167,7 +184,7 @@ async fn set_always_on_top(
     window
         .set_always_on_top(pinned)
         .map_err(|e| format!("Failed to toggle always-on-top: {e}"))?;
-    let mut cfg = state.config.lock().await;
+    let mut cfg = state.config.write().await;
     cfg.ui.always_on_top = pinned;
     drop(cfg);
     schedule_debounced_config_save(app, Arc::clone(&state.config));
@@ -194,7 +211,7 @@ async fn set_window_mode(
     let snap = snapshot_window_bounds(&window);
     if let Some(s) = snap {
         if !s.minimized && !s.maximized && !s.fullscreen && !s.snapped {
-            let mut cfg = state.config.lock().await;
+            let mut cfg = state.config.write().await;
             let b = WindowBounds {
                 x: Some(s.x),
                 y: Some(s.y),
@@ -217,7 +234,7 @@ async fn set_window_mode(
     }
 
     let (target_bounds, min_w, min_h, def_w, def_h) = {
-        let cfg = state.config.lock().await;
+        let cfg = state.config.read().await;
         if target_full {
             (cfg.ui.full_bounds.clone(), 1024.0, 640.0, 1320u32, 820u32)
         } else {
@@ -248,7 +265,7 @@ async fn set_window_mode(
     set_window_rect_atomic(&window, target_pos, phys_w, phys_h);
 
     // Strictly preserve explicit Pin state — NEVER auto-enable alwaysOnTop on Compact switch
-    let explicit_pin = state.config.lock().await.ui.always_on_top;
+    let explicit_pin = state.config.read().await.ui.always_on_top;
     let _ = window.set_always_on_top(explicit_pin);
 
     emit_window_state_if_changed(&window, true);
@@ -264,25 +281,26 @@ async fn minimize_window(window: WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 async fn close_window(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
-    if let Some(s) = snapshot_window_bounds(&window) {
-        if !s.minimized && !s.maximized && !s.fullscreen && !s.snapped {
-            let mut cfg = state.config.lock().await;
-            let b = WindowBounds {
-                x: Some(s.x),
-                y: Some(s.y),
-                width: Some(s.width),
-                height: Some(s.height),
-            };
-            if s.is_full {
-                cfg.ui.full_bounds = b;
-            } else {
-                cfg.ui.compact_bounds = b;
+    let snap = {
+        let mut cfg = state.config.write().await;
+        if let Some(s) = snapshot_window_bounds(&window) {
+            if !s.minimized && !s.maximized && !s.fullscreen && !s.snapped {
+                let b = WindowBounds {
+                    x: Some(s.x),
+                    y: Some(s.y),
+                    width: Some(s.width),
+                    height: Some(s.height),
+                };
+                if s.is_full {
+                    cfg.ui.full_bounds = b;
+                } else {
+                    cfg.ui.compact_bounds = b;
+                }
             }
-            let snap = cfg.clone();
-            drop(cfg);
-            let _ = save_config_atomic(&app, &snap);
         }
-    }
+        cfg.clone()
+    };
+    let _ = save_config_atomic_async(app.clone(), snap).await;
     app.exit(0);
     Ok(())
 }
@@ -315,7 +333,7 @@ async fn jellyfin_sign_in(
         .unwrap_or(&res.server_name)
         .to_string();
 
-    let mut cfg = state.config.lock().await;
+    let mut cfg = state.config.write().await;
     cfg.servers.normalize_jellyfin_servers();
 
     let target_idx = server_id
@@ -367,7 +385,8 @@ async fn jellyfin_sign_in(
 
     let snap = cfg.clone();
     drop(cfg);
-    save_config_atomic(&app, &snap)?;
+    jellyfin::invalidate_caches().await;
+    save_config_atomic_async(app, snap).await?;
     Ok(res)
 }
 
@@ -391,13 +410,13 @@ async fn jellyfin_test(
         )
         .await;
     }
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::test_connection(&state.http, &servers, server_id.as_deref()).await
 }
 
 #[tauri::command]
 async fn jellyfin_home(state: State<'_, AppState>) -> Result<jellyfin::JellyfinHomePayload, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::get_home(&state.http, &servers).await
 }
 
@@ -413,7 +432,7 @@ async fn jellyfin_library_page(
     unwatched_only: Option<bool>,
     server_filter: Option<String>,
 ) -> Result<jellyfin::PaginatedMedia, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::get_library_page(
         &state.http,
         &servers,
@@ -434,7 +453,7 @@ async fn jellyfin_item_detail(
     item_id: String,
     server_id: Option<String>,
 ) -> Result<jellyfin::JellyfinItemDetail, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::get_item_detail(&state.http, &servers, &item_id, server_id.as_deref()).await
 }
 
@@ -444,7 +463,7 @@ async fn jellyfin_search(
     query: String,
     server_filter: Option<String>,
 ) -> Result<Vec<jellyfin::MediaItem>, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::search_items(&state.http, &servers, &query, server_filter.as_deref()).await
 }
 
@@ -454,7 +473,7 @@ async fn jellyfin_episodes(
     series_id: String,
     server_id: Option<String>,
 ) -> Result<Vec<jellyfin::MediaItem>, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::get_series_episodes(&state.http, &servers, &series_id, server_id.as_deref()).await
 }
 
@@ -470,7 +489,7 @@ async fn jellyfin_playback_info(
     force_transcode: Option<bool>,
 ) -> Result<jellyfin::PlaybackInfo, String> {
     let (servers, pref_lang) = {
-        let cfg = state.config.lock().await;
+        let cfg = state.config.read().await;
         (cfg.servers.clone(), cfg.ui.default_audio_language.clone())
     };
     jellyfin::get_playback_info(
@@ -495,7 +514,7 @@ async fn jellyfin_fetch_subtitle_vtt(
     subtitle_index: u32,
     server_id: Option<String>,
 ) -> Result<String, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::fetch_subtitle_vtt(
         &state.http,
         &servers,
@@ -513,7 +532,7 @@ async fn jellyfin_stop_encoding(
     play_session_id: String,
     server_id: Option<String>,
 ) -> Result<(), String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::stop_active_encoding(&state.http, &servers, &play_session_id, server_id.as_deref())
         .await
 }
@@ -532,7 +551,7 @@ async fn jellyfin_report_progress(
     server_id: Option<String>,
 ) -> Result<(), String> {
     let (servers, report) = {
-        let cfg = state.config.lock().await;
+        let cfg = state.config.read().await;
         (cfg.servers.clone(), cfg.ui.report_watch_progress)
     };
     if !report {
@@ -558,7 +577,7 @@ async fn jellyfin_source_specs(
     state: State<'_, AppState>,
     sources: Vec<jellyfin::SourceSpecQuery>,
 ) -> Result<Vec<jellyfin::MediaSourceSpec>, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     Ok(jellyfin::get_source_specs(&state.http, &servers, sources).await)
 }
 
@@ -568,7 +587,7 @@ async fn jellyfin_collection_items(
     collection_id: String,
     server_id: Option<String>,
 ) -> Result<Vec<jellyfin::MediaItem>, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::get_collection_items(&state.http, &servers, &collection_id, server_id.as_deref())
         .await
 }
@@ -580,7 +599,7 @@ async fn jellyfin_search_remote_subtitles(
     language: String,
     server_id: Option<String>,
 ) -> Result<Vec<jellyfin::RemoteSubtitleOption>, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::search_remote_subtitles(
         &state.http,
         &servers,
@@ -598,7 +617,7 @@ async fn jellyfin_download_remote_subtitle(
     subtitle_id: String,
     server_id: Option<String>,
 ) -> Result<(), String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     jellyfin::download_remote_subtitle(
         &state.http,
         &servers,
@@ -609,23 +628,74 @@ async fn jellyfin_download_remote_subtitle(
     .await
 }
 
+fn is_allowed_poster_host(parsed: &reqwest::Url, servers: &ServerConfig) -> bool {
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    if matches!(
+        host.as_str(),
+        "image.tmdb.org" | "img.youtube.com" | "i.ytimg.com"
+    ) || host.ends_with(".tmdb.org")
+    {
+        return true;
+    }
+    let matches_base = |raw: &str| {
+        reqwest::Url::parse(raw.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case(&host)))
+            .unwrap_or(false)
+    };
+    if matches_base(&servers.jellyfin_url) || matches_base(&servers.seerr_url) {
+        return true;
+    }
+    servers.jellyfin_servers.iter().any(|s| matches_base(&s.url))
+        || servers.seerr_servers.iter().any(|s| matches_base(&s.url))
+}
+
 #[tauri::command]
 async fn fetch_poster_sample(state: State<'_, AppState>, url: String) -> Result<String, String> {
     use base64::Engine;
     let trimmed = url.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "Invalid image URL".to_string())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err("Invalid image URL".to_string());
     }
+    {
+        let cfg = state.config.read().await;
+        if !is_allowed_poster_host(&parsed, &cfg.servers) {
+            return Err("Poster sample host is not in allowed origins".to_string());
+        }
+    }
+
     // Downsize Jellyfin / TMDB image requests to tiny thumbnails for fast ~2KB color sampling
     let sample_url = if trimmed.contains("fillWidth=340") {
         trimmed.replace("fillWidth=340", "fillWidth=64")
+    } else if trimmed.contains("maxWidth=1280") {
+        trimmed.replace("maxWidth=1280", "maxWidth=96")
     } else if trimmed.contains("/t/p/w342/") {
         trimmed.replace("/t/p/w342/", "/t/p/w92/")
+    } else if trimmed.contains("/t/p/w1280/") {
+        trimmed.replace("/t/p/w1280/", "/t/p/w92/")
+    } else if trimmed.contains("/t/p/w780/") {
+        trimmed.replace("/t/p/w780/", "/t/p/w92/")
+    } else if trimmed.contains("/t/p/w500/") {
+        trimmed.replace("/t/p/w500/", "/t/p/w92/")
+    } else if trimmed.contains("/t/p/original/") {
+        trimmed.replace("/t/p/original/", "/t/p/w92/")
     } else {
         trimmed.to_string()
     };
 
-    let resp = state
+    {
+        let cache = state.poster_sample_cache.lock().await;
+        if let Some((ts, cached)) = cache.get(&sample_url) {
+            if ts.elapsed() < Duration::from_secs(1800) {
+                return Ok(cached.clone());
+            }
+        }
+    }
+
+    let mut resp = state
         .http
         .get(&sample_url)
         .send()
@@ -634,7 +704,10 @@ async fn fetch_poster_sample(state: State<'_, AppState>, url: String) -> Result<
     if !resp.status().is_success() {
         return Err(format!("Poster HTTP {}", resp.status()));
     }
-    let mime = resp
+    if resp.content_length().is_some_and(|len| len > 2_000_000) {
+        return Err("Poster sample too large".to_string());
+    }
+    let raw_mime = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -642,16 +715,55 @@ async fn fetch_poster_sample(state: State<'_, AppState>, url: String) -> Result<
         .split(';')
         .next()
         .unwrap_or("image/jpeg")
-        .to_string();
-    let bytes = resp
-        .bytes()
+        .trim()
+        .to_ascii_lowercase();
+    let mime = match raw_mime.as_str() {
+        "image/jpeg" | "image/jpg" => "image/jpeg",
+        "image/png" => "image/png",
+        "image/webp" => "image/webp",
+        "image/gif" => "image/gif",
+        "image/avif" => "image/avif",
+        _ => return Err("Poster response is not an allowed image type".to_string()),
+    };
+
+    const MAX_SAMPLE_BYTES: usize = 2_000_000;
+    let mut bytes = Vec::with_capacity(
+        resp.content_length()
+            .map(|n| (n as usize).min(MAX_SAMPLE_BYTES))
+            .unwrap_or(8192),
+    );
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("Poster bytes failed: {e}"))?;
-    if bytes.len() > 2_000_000 {
-        return Err("Poster sample too large".to_string());
+        .map_err(|e| format!("Poster bytes failed: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_SAMPLE_BYTES {
+            return Err("Poster sample too large".to_string());
+        }
+        bytes.extend_from_slice(&chunk);
     }
+
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Ok(format!("data:{mime};base64,{b64}"))
+    let data_uri = format!("data:{mime};base64,{b64}");
+
+    {
+        let mut cache = state.poster_sample_cache.lock().await;
+        if cache.len() >= 256 {
+            cache.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(1800));
+            if cache.len() >= 256 {
+                if let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, (ts, _))| *ts)
+                    .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+            }
+        }
+        cache.insert(sample_url, (Instant::now(), data_uri.clone()));
+    }
+
+    Ok(data_uri)
 }
 
 #[tauri::command]
@@ -662,7 +774,7 @@ async fn open_in_mpv(
     start_seconds: f64,
 ) -> Result<(), String> {
     let (mpv_path, pref_lang) = {
-        let cfg = state.config.lock().await;
+        let cfg = state.config.read().await;
         (cfg.servers.mpv_path.clone(), cfg.ui.default_audio_language.clone())
     };
     player::launch_mpv(&mpv_path, &stream_url, &title, start_seconds, &pref_lang)
@@ -691,7 +803,7 @@ async fn seerr_sign_in(
         .map(|s| s.to_string())
         .unwrap_or_default();
 
-    let mut cfg = state.config.lock().await;
+    let mut cfg = state.config.write().await;
     cfg.servers.normalize_seerr_servers();
 
     let target_idx = server_id
@@ -743,13 +855,14 @@ async fn seerr_sign_in(
     cfg.servers.normalize_seerr_servers();
     let snap = cfg.clone();
     drop(cfg);
-    save_config_atomic(&app, &snap)?;
+    seerr::invalidate_caches().await;
+    save_config_atomic_async(app, snap).await?;
     Ok(res)
 }
 
 #[tauri::command]
 async fn seerr_test(state: State<'_, AppState>) -> Result<seerr::SeerrStatus, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     seerr::test_connection(&state.http, &servers).await
 }
 
@@ -801,18 +914,24 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        let mut child = std::process::Command::new("open")
             .arg(trimmed)
             .spawn()
             .map_err(|e| format!("Failed to open URL: {e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         return Ok(());
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open")
+        let mut child = std::process::Command::new("xdg-open")
             .arg(trimmed)
             .spawn()
             .map_err(|e| format!("Failed to open URL: {e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         return Ok(());
     }
 }
@@ -826,7 +945,7 @@ async fn seerr_discover(
     eras: Option<Vec<String>>,
     min_rating: Option<f64>,
 ) -> Result<seerr::SeerrDiscoverPage, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     seerr::get_discover(
         &state.http,
         &servers,
@@ -845,7 +964,7 @@ async fn seerr_media_detail(
     media_type: String,
     tmdb_id: u64,
 ) -> Result<seerr::SeerrMediaDetail, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     seerr::get_media_detail(&state.http, &servers, &media_type, tmdb_id).await
 }
 
@@ -854,7 +973,7 @@ async fn seerr_search(
     state: State<'_, AppState>,
     query: String,
 ) -> Result<Vec<seerr::SeerrMediaItem>, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     seerr::search_media(&state.http, &servers, &query).await
 }
 
@@ -865,7 +984,7 @@ async fn seerr_requests(
     skip: Option<u32>,
     take: Option<u32>,
 ) -> Result<seerr::SeerrRequestsPage, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
     seerr::get_requests(
         &state.http,
         &servers,
@@ -884,7 +1003,7 @@ async fn get_cinema_trailers(
     tmdb_id: Option<u64>,
     year: Option<u32>,
 ) -> Result<Vec<seerr::CinemaTrailerItem>, String> {
-    let servers = state.config.lock().await.servers.clone();
+    let servers = state.config.read().await.servers.clone();
 
     // Resolve year & tmdb_id from Jellyfin item if not already known on the caller side
     let mut resolved_year = year.unwrap_or(0);
@@ -997,9 +1116,12 @@ async fn find_random_movie(
     scope: String,
     exclude_keys: Vec<String>,
 ) -> Result<seerr::RandomMovieMatch, String> {
-    let servers = state.config.lock().await.servers.clone();
-    let (lib_candidates, tmdb_map) =
-        jellyfin::get_library_finder_candidates(&state.http, &servers).await;
+    let servers = state.config.read().await.servers.clone();
+    let (lib_candidates, tmdb_map) = if scope.eq_ignore_ascii_case("download") {
+        (Vec::new(), jellyfin::get_cached_tmdb_map(&state.http, &servers).await)
+    } else {
+        jellyfin::get_library_finder_candidates(&state.http, &servers).await
+    };
     seerr::find_random_movie_by_tags(
         &state.http,
         &servers,
@@ -1028,9 +1150,12 @@ async fn find_movie_bracket(
     scope: String,
     count: Option<usize>,
 ) -> Result<Vec<seerr::RandomMovieMatch>, String> {
-    let servers = state.config.lock().await.servers.clone();
-    let (lib_candidates, tmdb_map) =
-        jellyfin::get_library_finder_candidates(&state.http, &servers).await;
+    let servers = state.config.read().await.servers.clone();
+    let (lib_candidates, tmdb_map) = if scope.eq_ignore_ascii_case("download") {
+        (Vec::new(), jellyfin::get_cached_tmdb_map(&state.http, &servers).await)
+    } else {
+        jellyfin::get_library_finder_candidates(&state.http, &servers).await
+    };
     seerr::find_movie_bracket_by_tags(
         &state.http,
         &servers,
@@ -1055,11 +1180,19 @@ async fn install_app_update(
     setup_url: String,
     fallback_url: String,
 ) -> Result<&'static str, String> {
-    let snap = state.config.lock().await.clone();
+    let cfg_arc = Arc::clone(&state.config);
     let app_for_save = app.clone();
-    updater::install_app_update_inner(portable_url, setup_url, fallback_url, app, move || {
-        let _ = save_config_atomic(&app_for_save, &snap);
-    })
+    updater::install_app_update_inner(
+        &state.http,
+        portable_url,
+        setup_url,
+        fallback_url,
+        app,
+        move || async move {
+            let snap = cfg_arc.read().await.clone();
+            let _ = save_config_atomic_async(app_for_save, snap).await;
+        },
+    )
     .await
 }
 
@@ -1071,7 +1204,7 @@ async fn seerr_request_media(
     is_4k: bool,
     server_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let mut servers = state.config.lock().await.servers.clone();
+    let mut servers = state.config.read().await.servers.clone();
     if let Some(sid) = server_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(target) = servers.seerr_servers.iter().find(|s| s.id == sid).cloned() {
             servers.seerr_url = target.url;
@@ -1086,7 +1219,7 @@ async fn seerr_request_media(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let http = Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(Duration::from_secs(15))
         .build()
         .expect("Failed to create HTTP client");
 
@@ -1104,11 +1237,12 @@ pub fn run() {
             let initial_cfg = load_config(app.handle());
             let initial_pin = initial_cfg.ui.always_on_top;
             let initial_full = initial_cfg.ui.full_bounds.clone();
-            let cfg_arc = Arc::new(Mutex::new(initial_cfg));
+            let cfg_arc = Arc::new(RwLock::new(initial_cfg));
 
             app.manage(AppState {
                 config: Arc::clone(&cfg_arc),
                 http,
+                poster_sample_cache: Arc::new(Mutex::new(HashMap::new())),
             });
 
             if let Some(main_win) = app.get_webview_window("main") {
@@ -1139,13 +1273,13 @@ pub fn run() {
                         let ah = app_handle.clone();
                         let ca = Arc::clone(&cfg_for_events);
                         tauri::async_runtime::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                            tokio::time::sleep(Duration::from_millis(350)).await;
                             if LAYOUT_SAVE_GEN.load(Ordering::SeqCst) != gen {
                                 return;
                             }
                             if let Some(s) = snap {
                                 if !s.minimized && !s.maximized && !s.fullscreen && !s.snapped {
-                                    let mut cfg = ca.lock().await;
+                                    let mut cfg = ca.write().await;
                                     let b = WindowBounds {
                                         x: Some(s.x),
                                         y: Some(s.y),
@@ -1169,7 +1303,7 @@ pub fn run() {
                         let ah = app_handle.clone();
                         let ca = Arc::clone(&cfg_for_events);
                         tauri::async_runtime::spawn(async move {
-                            let mut cfg = ca.lock().await;
+                            let mut cfg = ca.write().await;
                             if let Some(s) = snap {
                                 if !s.minimized && !s.maximized && !s.fullscreen && !s.snapped {
                                     let b = WindowBounds {
@@ -1187,7 +1321,7 @@ pub fn run() {
                             }
                             let snapshot = cfg.clone();
                             drop(cfg);
-                            let _ = save_config_atomic(&ah, &snapshot);
+                            let _ = save_config_atomic_async(ah.clone(), snapshot).await;
                             ah.exit(0);
                         });
                     }

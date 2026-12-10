@@ -1,21 +1,130 @@
 // Cross-Platform Auto-Updater for FinSeerr (macOS .dmg, Windows Portable/NSIS, Linux)
 // Based on Studio Hardware Design System v2 (`updater/updater.rs`).
 
+use reqwest::Client;
+use std::future::Future;
+#[cfg(target_os = "windows")]
+use std::path::Path;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::time::Duration;
 use tauri::AppHandle;
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 const GITHUB_REPO: &str = "1ps3/finseerr";
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 const APP_SLUG: &str = "finseerr";
 
 #[cfg(target_os = "macos")]
 const MACOS_APP_NAME: &str = "FinSeerr.app";
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn is_allowed_download_url(url: &str) -> bool {
-    let repo_prefix = format!("https://github.com/{GITHUB_REPO}/");
-    url.starts_with(&repo_prefix) || url.starts_with("https://objects.githubusercontent.com/")
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.to_ascii_lowercase().contains("%2e")
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || parsed.host_str() != Some("github.com") {
+        return false;
+    }
+    let required_prefix = format!("/{GITHUB_REPO}/releases/download/").to_ascii_lowercase();
+    parsed.path().to_ascii_lowercase().starts_with(&required_prefix)
 }
 
-pub async fn install_app_update_inner<F>(
+#[cfg(target_os = "windows")]
+fn is_valid_pe_executable(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() < 500_000 {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 2];
+    f.read_exact(&mut magic).is_ok() && magic == *b"MZ"
+}
+
+#[cfg(target_os = "windows")]
+async fn download_update_file(http: &Client, url: &str, dest: &Path) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    let mut resp = http
+        .get(url)
+        .timeout(Duration::from_secs(180))
+        .send()
+        .await
+        .map_err(|e| format!("Download request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Update download HTTP {}", resp.status()));
+    }
+    let mut file = tokio::fs::File::create(dest)
+        .await
+        .map_err(|e| format!("Create update file failed: {e}"))?;
+
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Download stream failed: {e}"))?
+    {
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("Write update file failed: {e}"))?;
+    }
+    file.flush()
+        .await
+        .map_err(|e| format!("Flush update file failed: {e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_open(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+    let op: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let target: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if rc <= 32 {
+        return Err(format!("Failed to launch installer (ShellExecuteW code {rc})"));
+    }
+    Ok(())
+}
+
+pub async fn install_app_update_inner<F, Fut>(
+    http: &Client,
     portable_url: String,
     setup_url: String,
     fallback_url: String,
@@ -23,7 +132,8 @@ pub async fn install_app_update_inner<F>(
     before_exit: F,
 ) -> Result<&'static str, String>
 where
-    F: FnOnce(),
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = ()>,
 {
     #[cfg(target_os = "windows")]
     {
@@ -40,40 +150,21 @@ where
         // Portable mode: download new exe next to current exe, swap & relaunch automatically
         if !in_prog_files && is_allowed_download_url(&portable_url) {
             let new_exe = cur_dir.join(format!("{APP_SLUG}.exe.update"));
-            let url_val = portable_url.clone();
-            let out_val = new_exe.to_string_lossy().into_owned();
-            let dl = tokio::task::spawn_blocking(move || {
-                std::process::Command::new("powershell")
-                    .env("UPD_URL", &url_val)
-                    .env("UPD_OUT", &out_val)
-                    .args([
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $env:UPD_URL -OutFile $env:UPD_OUT",
-                    ])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status()
-            })
-            .await
-            .map_err(|e| format!("download join error: {e}"))?
-            .map_err(|e| format!("download failed: {e}"))?;
-
-            if !dl.success() {
+            if let Err(e) = download_update_file(http, &portable_url, &new_exe).await {
                 let _ = std::fs::remove_file(&new_exe);
-                return Err("Failed to download update binary".into());
+                return Err(e);
             }
 
-            let meta = std::fs::metadata(&new_exe).map_err(|e| format!("stat failed: {e}"))?;
-            let header = std::fs::read(&new_exe)
-                .map(|b| b.len() >= 2 && b[0] == b'M' && b[1] == b'Z')
+            let check_path = new_exe.clone();
+            let valid = tokio::task::spawn_blocking(move || is_valid_pe_executable(&check_path))
+                .await
                 .unwrap_or(false);
-            if meta.len() < 500_000 || !header {
+            if !valid {
                 let _ = std::fs::remove_file(&new_exe);
                 return Err("Downloaded file is not a valid Windows executable".into());
             }
 
-            before_exit();
+            before_exit().await;
 
             let cur_clean = cur_exe
                 .to_string_lossy()
@@ -83,8 +174,10 @@ where
                 .to_string_lossy()
                 .trim_start_matches(r"\\?\")
                 .to_string();
-            let ps_script = "for ($i=0; $i -lt 10; $i++) { Start-Sleep -Milliseconds 400; try { Move-Item -Force -LiteralPath $env:UPD_NEW -Destination $env:UPD_CUR -ErrorAction Stop; break } catch {} }; Start-Process -FilePath $env:UPD_CUR";
+            let pid_str = std::process::id().to_string();
+            let ps_script = "Wait-Process -Id $env:UPD_PID -Timeout 15 -ErrorAction SilentlyContinue; for ($i=0; $i -lt 45; $i++) { try { Move-Item -Force -LiteralPath $env:UPD_NEW -Destination $env:UPD_CUR -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 300 } }; Start-Process -FilePath $env:UPD_CUR";
             std::process::Command::new("powershell")
+                .env("UPD_PID", &pid_str)
                 .env("UPD_NEW", &new_clean)
                 .env("UPD_CUR", &cur_clean)
                 .args([
@@ -104,35 +197,28 @@ where
             return Ok("restarting");
         }
 
-        // Installed copy (Program Files): download & launch the NSIS installer directly
+        // Installed copy (Program Files): download & launch the NSIS installer with UAC support
         if is_allowed_download_url(&setup_url) {
             let tmp_setup = std::env::temp_dir().join(format!("{APP_SLUG}-setup.exe"));
-            let url_val = setup_url.clone();
-            let out_val = tmp_setup.to_string_lossy().into_owned();
-            let dl = tokio::task::spawn_blocking(move || {
-                std::process::Command::new("powershell")
-                    .env("UPD_URL", &url_val)
-                    .env("UPD_OUT", &out_val)
-                    .args([
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $env:UPD_URL -OutFile $env:UPD_OUT",
-                    ])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status()
-            })
-            .await
-            .map_err(|e| format!("download join error: {e}"))?
-            .map_err(|e| format!("download failed: {e}"))?;
-
-            if dl.success() && tmp_setup.exists() {
-                before_exit();
-                let _ = std::process::Command::new(&tmp_setup).spawn();
-                tokio::time::sleep(Duration::from_millis(80)).await;
-                app.exit(0);
-                return Ok("restarting");
+            if let Err(e) = download_update_file(http, &setup_url, &tmp_setup).await {
+                let _ = std::fs::remove_file(&tmp_setup);
+                return Err(e);
             }
+
+            let check_path = tmp_setup.clone();
+            let valid = tokio::task::spawn_blocking(move || is_valid_pe_executable(&check_path))
+                .await
+                .unwrap_or(false);
+            if !valid {
+                let _ = std::fs::remove_file(&tmp_setup);
+                return Err("Downloaded setup installer is not a valid Windows executable".into());
+            }
+
+            before_exit().await;
+            shell_execute_open(&tmp_setup)?;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            app.exit(0);
+            return Ok("restarting");
         }
 
         crate::open_external_url(fallback_url)?;
@@ -141,7 +227,7 @@ where
 
     #[cfg(target_os = "macos")]
     {
-        let _ = (portable_url, setup_url);
+        let _ = (http, portable_url, setup_url);
         if !is_allowed_download_url(&fallback_url)
             || !fallback_url.to_ascii_lowercase().ends_with(".dmg")
         {
@@ -177,7 +263,7 @@ where
             return Ok("browser");
         }
 
-        before_exit();
+        before_exit().await;
 
         let mnt_dir = std::env::temp_dir().join(format!("{APP_SLUG}-update-mnt"));
         let script_path = std::env::temp_dir().join(format!("{APP_SLUG}-updater.sh"));
@@ -245,7 +331,7 @@ where
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let _ = (portable_url, setup_url, app, before_exit);
+        let _ = (http, portable_url, setup_url, app, before_exit);
         crate::open_external_url(fallback_url)?;
         Ok("browser")
     }

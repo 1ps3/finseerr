@@ -62,9 +62,10 @@ export function pickAssetUrls(release, isMac = detectIsMac(), isLinux = detectIs
 }
 
 export async function checkForGithubUpdate(currentVersion, opts = {}) {
-  const isMac = typeof opts === "boolean" ? opts : opts.isMac ?? detectIsMac();
-  const isLinux = typeof opts === "object" ? opts.isLinux ?? detectIsLinux() : detectIsLinux();
-  const repo = ((typeof opts === "object" ? opts.repo : "") || DEFAULT_GITHUB_REPO || "").trim();
+  const safeOpts = opts && typeof opts === "object" ? opts : {};
+  const isMac = typeof opts === "boolean" ? opts : safeOpts.isMac ?? detectIsMac();
+  const isLinux = safeOpts.isLinux ?? detectIsLinux();
+  const repo = (safeOpts.repo || DEFAULT_GITHUB_REPO || "").trim();
 
   if (!repo || !repo.includes("/")) {
     return {

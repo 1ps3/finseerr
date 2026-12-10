@@ -424,34 +424,30 @@ html.is-snapped body {
 
 .fs-badge.ok,
 .fs-badge.is-available {
-  background: color-mix(in srgb, var(--accent-ok) 16%, rgba(8, 12, 10, 0.72));
+  background: color-mix(in srgb, var(--accent-ok) 18%, rgba(8, 12, 10, 0.86));
   color: var(--accent-ok);
   border-color: color-mix(in srgb, var(--accent-ok) 36%, transparent);
-  backdrop-filter: blur(6px);
 }
 
 .fs-badge.purple,
 .fs-badge.is-processing {
-  background: color-mix(in srgb, var(--glow-purple) 18%, rgba(12, 10, 18, 0.72));
+  background: color-mix(in srgb, var(--glow-purple) 20%, rgba(12, 10, 18, 0.86));
   color: var(--glow-purple);
   border-color: color-mix(in srgb, var(--glow-purple) 38%, transparent);
-  backdrop-filter: blur(6px);
 }
 
 .fs-badge.warn,
 .fs-badge.is-pending {
-  background: color-mix(in srgb, var(--accent-warn) 18%, rgba(16, 12, 6, 0.72));
+  background: color-mix(in srgb, var(--accent-warn) 20%, rgba(16, 12, 6, 0.86));
   color: var(--accent-warn);
   border-color: color-mix(in srgb, var(--accent-warn) 38%, transparent);
-  backdrop-filter: blur(6px);
 }
 
 .fs-badge.cyan,
 .fs-badge.is-progress {
-  background: color-mix(in srgb, var(--glow-cyan) 16%, rgba(8, 14, 18, 0.72));
+  background: color-mix(in srgb, var(--glow-cyan) 18%, rgba(8, 14, 18, 0.86));
   color: var(--glow-cyan);
   border-color: color-mix(in srgb, var(--glow-cyan) 36%, transparent);
-  backdrop-filter: blur(6px);
 }
 
 :root[data-light-ui="true"] .fs-badge.ok {
@@ -468,11 +464,10 @@ html.is-snapped body {
 }
 
 .fs-badge.is-poster-type {
-  background: rgba(9, 10, 14, 0.62);
+  background: rgba(9, 10, 14, 0.82);
   color: #f4f4f5;
   border-color: rgba(255, 255, 255, 0.14);
   font-size: 10.5px;
-  backdrop-filter: blur(6px);
 }
 
 /* ============================================================================
@@ -602,6 +597,9 @@ html.is-snapped body {
   text-align: left;
   color: inherit;
   overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: 160px 295px;
+  contain: layout style;
   transition:
     --poster-glow 380ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -812,6 +810,9 @@ html.is-snapped body {
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+  contain: layout style;
   transition: border-color 130ms ease, background-color 130ms ease;
 }
 
@@ -1729,7 +1730,6 @@ html.is-snapped body {
   text-align: center;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
   white-space: pre-line;
-  backdrop-filter: blur(4px);
 }
 
 .fs-caption-layer.no-bg-box .fs-caption-text {

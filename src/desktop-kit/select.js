@@ -81,7 +81,11 @@ function positionAndShowMenu(menu, anchorEl) {
   }
 
   const selItem = menu.querySelector(".ui-menu-opt.selected, .custom-select-opt.selected");
-  if (selItem) selItem.scrollIntoView({ block: "nearest" });
+  if (selItem) {
+    // Scroll menu container directly without triggering ancestor scroll events
+    const targetTop = selItem.offsetTop - Math.max(0, (menu.clientHeight - selItem.offsetHeight) / 2);
+    menu.scrollTop = Math.max(0, targetTop);
+  }
 
   requestAnimationFrame(() => {
     if (!activeAnchor || !activeAnchor.isConnected) {
@@ -172,10 +176,56 @@ export function initCustomSelects() {
   );
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && activeMenu) {
-      e.preventDefault();
-      closeCustomMenu();
-      return;
+    if (activeMenu) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const anchor = activeAnchor;
+        closeCustomMenu();
+        anchor?.focus?.();
+        return;
+      }
+      if (
+        e.key === "ArrowDown" ||
+        e.key === "ArrowUp" ||
+        e.key === "Home" ||
+        e.key === "End" ||
+        e.key === "Enter" ||
+        e.key === " "
+      ) {
+        const opts = Array.from(activeMenu.querySelectorAll(".custom-select-opt:not(:disabled)"));
+        if (opts.length > 0) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const curFocused = opts.indexOf(document.activeElement);
+          const curSelected = opts.findIndex((el) => el.classList.contains("selected"));
+          const curIdx = curFocused >= 0 ? curFocused : curSelected >= 0 ? curSelected : 0;
+
+          if (e.key === "Enter" || e.key === " ") {
+            const anchor = activeAnchor;
+            opts[curIdx]?.click();
+            anchor?.focus?.();
+            return;
+          }
+          let nextIdx = curIdx;
+          if (e.key === "ArrowDown") nextIdx = (curIdx + 1) % opts.length;
+          else if (e.key === "ArrowUp") nextIdx = (curIdx - 1 + opts.length) % opts.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = opts.length - 1;
+
+          const target = opts[nextIdx];
+          if (target) {
+            target.focus();
+            const top = target.offsetTop;
+            const bot = top + target.offsetHeight;
+            if (top < activeMenu.scrollTop) activeMenu.scrollTop = top;
+            else if (bot > activeMenu.scrollTop + activeMenu.clientHeight) {
+              activeMenu.scrollTop = bot - activeMenu.clientHeight;
+            }
+          }
+          return;
+        }
+      }
     }
     const sel = document.activeElement?.tagName === "SELECT" ? document.activeElement : null;
     if (sel && (e.key === "Enter" || e.key === " " || e.key === "ArrowDown")) {
@@ -189,7 +239,7 @@ export function initCustomSelects() {
   document.addEventListener(
     "scroll",
     (e) => {
-      if (activeMenu && e.target !== activeMenu) closeCustomMenu();
+      if (activeMenu && !activeMenu.contains(e.target)) closeCustomMenu();
     },
     true
   );

@@ -57,31 +57,38 @@ pub fn current_window_mode_str() -> &'static str {
 // ============================================================================
 
 #[tauri::command]
-pub fn get_system_accent() -> Option<i32> {
-    get_system_appearance().accent
+pub async fn get_system_accent() -> Option<i32> {
+    get_system_appearance().await.accent
 }
 
 #[tauri::command]
-pub fn get_system_appearance() -> SystemAppearance {
+pub async fn get_system_appearance() -> SystemAppearance {
     #[cfg(target_os = "macos")]
     {
-        let accent = std::process::Command::new("defaults")
-            .args(["read", "-g", "AppleAccentColor"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i32>().ok());
-        let reduce_transparency = std::process::Command::new("defaults")
-            .args(["read", "com.apple.universalaccess", "reduceTransparency"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
-            .unwrap_or(false);
-        return SystemAppearance {
-            accent,
-            reduce_transparency,
-        };
+        return tokio::task::spawn_blocking(|| {
+            let accent = std::process::Command::new("defaults")
+                .args(["read", "-g", "AppleAccentColor"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i32>().ok());
+            let reduce_transparency = std::process::Command::new("defaults")
+                .args(["read", "com.apple.universalaccess", "reduceTransparency"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+                .unwrap_or(false);
+            SystemAppearance {
+                accent,
+                reduce_transparency,
+            }
+        })
+        .await
+        .unwrap_or(SystemAppearance {
+            accent: None,
+            reduce_transparency: false,
+        });
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -481,8 +488,11 @@ pub mod win32_frame {
 
 #[cfg(target_os = "windows")]
 pub fn win32_sync_dwm_frame(window: &WebviewWindow, native_full_frame: bool) {
+    static SHADOW_INIT: AtomicBool = AtomicBool::new(false);
     // Keep DWM shadow active in both Full and Compact mode so Windows 11 DWMWCP_ROUND renders a clean PiP floating shadow
-    let _ = window.set_shadow(true);
+    if !SHADOW_INIT.swap(true, Ordering::Relaxed) {
+        let _ = window.set_shadow(true);
+    }
     if let Ok(hwnd) = window.hwnd() {
         win32_frame::ensure_aspect_subclass_installed(hwnd.0);
         win32_frame::apply_mode_dwm(hwnd.0, native_full_frame);
@@ -713,13 +723,7 @@ pub async fn toggle_maximize_window(window: WebviewWindow) -> Result<WindowFrame
         window
             .set_fullscreen(false)
             .map_err(|e| format!("Failed to exit fullscreen: {e}"))?;
-        let state = WindowFrameState {
-            mode: current_window_mode_str(),
-            maximized: false,
-            fullscreen: false,
-            snapped: false,
-        };
-        let _ = window.emit("window-state-changed", state);
+        let state = emit_window_state_if_changed(&window, true);
         return Ok(state);
     }
     let is_max = query_window_state(&window).maximized;
@@ -732,13 +736,7 @@ pub async fn toggle_maximize_window(window: WebviewWindow) -> Result<WindowFrame
             .maximize()
             .map_err(|e| format!("Failed to maximize: {e}"))?;
     }
-    let state = WindowFrameState {
-        mode: current_window_mode_str(),
-        maximized: !is_max,
-        fullscreen: false,
-        snapped: false,
-    };
-    let _ = window.emit("window-state-changed", state);
+    let state = emit_window_state_if_changed(&window, true);
     Ok(state)
 }
 
@@ -748,12 +746,6 @@ pub async fn toggle_fullscreen_window(window: WebviewWindow) -> Result<WindowFra
     window
         .set_fullscreen(next_fs)
         .map_err(|e| format!("Failed to toggle fullscreen: {e}"))?;
-    let state = WindowFrameState {
-        mode: current_window_mode_str(),
-        maximized: false,
-        fullscreen: next_fs,
-        snapped: false,
-    };
-    let _ = window.emit("window-state-changed", state);
+    let state = emit_window_state_if_changed(&window, true);
     Ok(state)
 }
