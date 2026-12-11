@@ -5,6 +5,7 @@ mod player;
 mod seerr;
 mod trailers;
 mod updater;
+mod win_audio_session;
 
 use config::{
     load_config, normalize_base_url, save_config_atomic_async, AppConfig, JellyfinServer,
@@ -25,6 +26,7 @@ use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Size, State, Webv
 use tokio::sync::{Mutex, RwLock};
 
 pub static UI_SURFACE_ACTIVE: AtomicBool = AtomicBool::new(true);
+pub static APP_EXITING: AtomicBool = AtomicBool::new(false);
 
 pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
@@ -1266,6 +1268,8 @@ pub fn run() {
                 poster_sample_cache: Arc::new(Mutex::new(HashMap::new())),
             });
 
+            win_audio_session::start_volume_mixer_branding();
+
             if let Some(main_win) = app.get_webview_window("main") {
                 sync_native_window_mode(&main_win, true);
                 let _ = main_win.set_always_on_top(initial_pin);
@@ -1343,6 +1347,7 @@ pub fn run() {
                             let snapshot = cfg.clone();
                             drop(cfg);
                             let _ = save_config_atomic_async(ah.clone(), snapshot).await;
+                            APP_EXITING.store(true, Ordering::SeqCst);
                             ah.exit(0);
                         });
                     }
