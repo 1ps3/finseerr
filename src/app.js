@@ -14,7 +14,7 @@ import {
 import { checkForGithubUpdate, triggerAppUpdate } from "./desktop-kit/updater.js";
 import { hitchDebug } from "./hitch-debug.js";
 
-const APP_VERSION = "0.5.0";
+const APP_VERSION = "0.5.1";
 
 function getHumanThemes() {
   const visible = getVisibleThemes();
