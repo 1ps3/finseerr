@@ -340,6 +340,10 @@ fn default_ambilight_mode() -> String {
     "basic".to_string()
 }
 
+fn default_playback_transition_mode() -> String {
+    "smart".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiPrefs {
@@ -362,6 +366,8 @@ pub struct UiPrefs {
     pub cinema_ambilight: bool,
     #[serde(default = "default_ambilight_mode")]
     pub cinema_ambilight_mode: String,
+    #[serde(default = "default_playback_transition_mode")]
+    pub playback_transition_mode: String,
     #[serde(default = "default_true")]
     pub skip_intro_and_up_next: bool,
     #[serde(default = "default_true")]
@@ -401,6 +407,7 @@ impl Default for UiPrefs {
             ice_cream_break_percent: 50,
             cinema_ambilight: true,
             cinema_ambilight_mode: "basic".to_string(),
+            playback_transition_mode: "smart".to_string(),
             skip_intro_and_up_next: true,
             collect_ticket_stubs: true,
             compact_lock_aspect: true,

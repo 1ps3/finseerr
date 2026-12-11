@@ -22,7 +22,7 @@
         "shadow": true,
         "resizable": true,
         "alwaysOnTop": false,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess,AudioServiceSandbox --autoplay-policy=no-user-gesture-required"
+        "additionalBrowserArgs": "--enable-features=PlatformHEVCDecoderSupport,PlatformHEVCEncoderSupport --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess,AudioServiceSandbox --autoplay-policy=no-user-gesture-required"
       }
     ],
     "security": {

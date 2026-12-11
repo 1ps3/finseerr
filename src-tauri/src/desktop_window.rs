@@ -235,7 +235,6 @@ pub mod win32_frame {
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DEFAULT: u32 = 0;
-    const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWCP_ROUND: u32 = 2;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
@@ -453,37 +452,6 @@ pub mod win32_frame {
             );
         }
     }
-
-    /// Eliminates Win11 borders/halos on frameless transparent popup windows (e.g. custom tray menus).
-    pub fn apply_transparent_popup_dwm(hwnd: *mut c_void) {
-        unsafe {
-            let corner = DWMWCP_DONOTROUND;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&corner as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-            let border = DWMWA_COLOR_NONE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                (&border as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-            let region = CreateRectRgn(0, 0, -1, -1);
-            let bb = DwmBlurBehind {
-                dw_flags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
-                f_enable: 1,
-                h_rgn_blur: region,
-                f_transition_on_maximized: 0,
-            };
-            let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
-            if !region.is_null() {
-                let _ = DeleteObject(region);
-            }
-        }
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -692,16 +660,6 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
-    }
-}
-
-pub fn hide_main_window_to_tray(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.hide();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
 }
 

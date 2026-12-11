@@ -211,6 +211,30 @@ pub struct NextEpisodeInfo {
     pub poster_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ClientMediaCapabilities {
+    pub hevc: bool,
+    pub hevc_10bit: bool,
+    pub av1: bool,
+    pub vp9: bool,
+    pub mkv: bool,
+    pub ac3: bool,
+    pub eac3: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSpeedResult {
+    pub server_id: String,
+    pub server_name: String,
+    pub mbps: f64,
+    pub latency_ms: u64,
+    pub bytes: usize,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackInfo {
@@ -227,6 +251,11 @@ pub struct PlaybackInfo {
     pub direct_url: String,
     pub hls_url: String,
     pub play_mode_label: String,
+    pub play_method: String,
+    pub transcode_reasons: Vec<String>,
+    pub video_codec: Option<String>,
+    pub source_bitrate_bps: Option<u64>,
+    pub max_bitrate_bps: u64,
     pub play_session_id: String,
     pub poster_url: Option<String>,
     pub backdrop_url: Option<String>,
@@ -1641,6 +1670,7 @@ pub async fn get_playback_info(
     burn_subtitle_index: Option<u32>,
     force_transcode: bool,
     preferred_audio_lang: &str,
+    client_caps: Option<&ClientMediaCapabilities>,
 ) -> Result<PlaybackInfo, String> {
     let (sid, raw_item_id) = parse_qualified_id(item_id, server_id);
     let srv = cfg
@@ -1696,6 +1726,7 @@ pub async fn get_playback_info(
                         burn_subtitle_index,
                         force_transcode,
                         preferred_audio_lang,
+                        client_caps,
                     ))
                     .await;
                 }
@@ -1713,6 +1744,7 @@ pub async fn get_playback_info(
                 burn_subtitle_index,
                 force_transcode,
                 preferred_audio_lang,
+                client_caps,
             ))
             .await;
         }
@@ -1906,24 +1938,143 @@ pub async fn get_playback_info(
     let allow_direct_play = !(force_transcode || burn_subtitle_index.is_some() || requires_audio_remux);
     let allow_direct_stream = !(force_transcode || burn_subtitle_index.is_some());
 
+    let default_caps = ClientMediaCapabilities {
+        hevc: false,
+        hevc_10bit: false,
+        av1: true,
+        vp9: true,
+        mkv: true,
+        ac3: false,
+        eac3: false,
+    };
+    let caps = client_caps.unwrap_or(&default_caps);
+
+    let mut dp_video_codecs = vec!["h264"];
+    if caps.hevc {
+        dp_video_codecs.push("hevc");
+    }
+    if caps.av1 {
+        dp_video_codecs.push("av1");
+    }
+    if caps.vp9 {
+        dp_video_codecs.push("vp9");
+    }
+    let dp_video_str = dp_video_codecs.join(",");
+
+    let mut dp_audio_codecs = vec!["aac", "mp3", "opus", "flac"];
+    if caps.ac3 {
+        dp_audio_codecs.push("ac3");
+    }
+    if caps.eac3 {
+        dp_audio_codecs.push("eac3");
+    }
+    let dp_audio_str = dp_audio_codecs.join(",");
+
+    // For fMP4 HLS Direct Stream (video stream copy without re-encoding), allow HEVC/AV1/H264 when supported.
+    let mut hls_mp4_video_codecs = Vec::new();
+    if caps.hevc {
+        hls_mp4_video_codecs.push("hevc");
+    }
+    if caps.av1 {
+        hls_mp4_video_codecs.push("av1");
+    }
+    hls_mp4_video_codecs.push("h264");
+    let hls_mp4_video_str = hls_mp4_video_codecs.join(",");
+
     let direct_play_profiles = if !allow_direct_play {
         serde_json::json!([])
     } else {
-        serde_json::json!([
-            {
-                "Container": "mp4,m4v",
+        let mut profiles = vec![serde_json::json!({
+            "Container": "mp4,m4v",
+            "Type": "Video",
+            "VideoCodec": dp_video_str,
+            "AudioCodec": dp_audio_str
+        })];
+        if caps.mkv {
+            profiles.push(serde_json::json!({
+                "Container": "mkv",
                 "Type": "Video",
-                "VideoCodec": "h264,av1,vp9",
-                "AudioCodec": "aac,mp3,opus,flac"
+                "VideoCodec": dp_video_str,
+                "AudioCodec": dp_audio_str
+            }));
+        }
+        profiles.push(serde_json::json!({
+            "Container": "webm",
+            "Type": "Video",
+            "VideoCodec": "vp8,vp9,av1",
+            "AudioCodec": "opus,vorbis"
+        }));
+        serde_json::Value::Array(profiles)
+    };
+
+    let mut codec_profiles = vec![serde_json::json!({
+        "Type": "Video",
+        "Codec": "h264",
+        "Conditions": [
+            {
+                "Condition": "NotEquals",
+                "Property": "IsAnamorphic",
+                "Value": "true",
+                "IsRequired": false
             },
             {
-                "Container": "webm",
-                "Type": "Video",
-                "VideoCodec": "vp8,vp9,av1",
-                "AudioCodec": "opus,vorbis"
+                "Condition": "EqualsAny",
+                "Property": "VideoProfile",
+                "Value": "high|main|baseline|constrained baseline",
+                "IsRequired": false
+            },
+            {
+                "Condition": "LessThanEqual",
+                "Property": "VideoLevel",
+                "Value": "51",
+                "IsRequired": false
+            },
+            {
+                "Condition": "LessThanEqual",
+                "Property": "VideoBitDepth",
+                "Value": "8",
+                "IsRequired": false
             }
-        ])
-    };
+        ]
+    })];
+    if caps.hevc {
+        let hevc_profiles = if caps.hevc_10bit {
+            "main|main 10"
+        } else {
+            "main"
+        };
+        let hevc_depth = if caps.hevc_10bit { "10" } else { "8" };
+        codec_profiles.push(serde_json::json!({
+            "Type": "Video",
+            "Codec": "hevc",
+            "Conditions": [
+                {
+                    "Condition": "NotEquals",
+                    "Property": "IsAnamorphic",
+                    "Value": "true",
+                    "IsRequired": false
+                },
+                {
+                    "Condition": "EqualsAny",
+                    "Property": "VideoProfile",
+                    "Value": hevc_profiles,
+                    "IsRequired": false
+                },
+                {
+                    "Condition": "LessThanEqual",
+                    "Property": "VideoLevel",
+                    "Value": "153",
+                    "IsRequired": false
+                },
+                {
+                    "Condition": "LessThanEqual",
+                    "Property": "VideoBitDepth",
+                    "Value": hevc_depth,
+                    "IsRequired": false
+                }
+            ]
+        }));
+    }
 
     let profile_body = serde_json::json!({
         "UserId": user_id,
@@ -1943,7 +2094,7 @@ pub async fn get_playback_info(
                     "Container": "mp4",
                     "Type": "Video",
                     "AudioCodec": "aac,mp3",
-                    "VideoCodec": "h264",
+                    "VideoCodec": hls_mp4_video_str,
                     "Context": "Streaming",
                     "Protocol": "hls",
                     "MaxAudioChannels": "2",
@@ -1962,38 +2113,7 @@ pub async fn get_playback_info(
                     "BreakOnNonKeyFrames": true
                 }
             ],
-            "CodecProfiles": [
-                {
-                    "Type": "Video",
-                    "Codec": "h264",
-                    "Conditions": [
-                        {
-                            "Condition": "NotEquals",
-                            "Property": "IsAnamorphic",
-                            "Value": "true",
-                            "IsRequired": false
-                        },
-                        {
-                            "Condition": "EqualsAny",
-                            "Property": "VideoProfile",
-                            "Value": "high|main|baseline|constrained baseline",
-                            "IsRequired": false
-                        },
-                        {
-                            "Condition": "LessThanEqual",
-                            "Property": "VideoLevel",
-                            "Value": "51",
-                            "IsRequired": false
-                        },
-                        {
-                            "Condition": "LessThanEqual",
-                            "Property": "VideoBitDepth",
-                            "Value": "8",
-                            "IsRequired": false
-                        }
-                    ]
-                }
-            ],
+            "CodecProfiles": codec_profiles,
             "SubtitleProfiles": [
                 { "Format": "vtt", "Method": "External" },
                 { "Format": "srt", "Method": "External" },
@@ -2312,11 +2432,81 @@ pub async fn get_playback_info(
         }
     }
 
-    let (stream_url, is_hls, play_mode_label) = if supports_direct_play {
-        (direct_url.clone(), false, "Direct Play".to_string())
+    let source_bitrate_bps = first_source
+        .and_then(|s| s.get("Bitrate"))
+        .and_then(|x| x.as_u64());
+    let video_codec = first_source
+        .and_then(|s| s.get("MediaStreams"))
+        .and_then(|a| a.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|st| st.get("Type").and_then(|x| x.as_str()) == Some("Video"))
+                .and_then(|st| st.get("Codec").and_then(|x| x.as_str()))
+                .map(|c| c.to_ascii_uppercase())
+        });
+
+    let mut transcode_reasons: Vec<String> = Vec::new();
+    let mut is_video_copy = false;
+    if let Ok(parsed_url) = reqwest::Url::parse(&hls_url) {
+        for (k, v) in parsed_url.query_pairs() {
+            if k.eq_ignore_ascii_case("TranscodeReasons") {
+                for r in v.split(',') {
+                    let rt = r.trim();
+                    if !rt.is_empty() {
+                        transcode_reasons.push(rt.to_string());
+                    }
+                }
+            } else if k.eq_ignore_ascii_case("VideoCodec") && v.eq_ignore_ascii_case("copy") {
+                is_video_copy = true;
+            }
+        }
+    }
+    let supports_direct_stream = first_source
+        .and_then(|s| s.get("SupportsDirectStream"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let video_reencode_reason = transcode_reasons.iter().any(|r| {
+        let low = r.to_ascii_lowercase();
+        low.contains("video")
+            || low.contains("bitrate")
+            || low.contains("subtitle")
+            || low.contains("anamorphic")
+            || low.contains("interlaced")
+            || low.contains("range")
+    });
+
+    let (stream_url, is_hls, play_method, play_mode_label) = if supports_direct_play {
+        (
+            direct_url.clone(),
+            false,
+            "DirectPlay".to_string(),
+            match &video_codec {
+                Some(vc) => format!("Direct Play · {vc}"),
+                None => "Direct Play".to_string(),
+            },
+        )
+    } else if is_video_copy || (supports_direct_stream && !video_reencode_reason && !force_transcode && burn_subtitle_index.is_none()) {
+        (
+            hls_url.clone(),
+            true,
+            "DirectStream".to_string(),
+            match &video_codec {
+                Some(vc) => format!("Direct Stream · {vc} Remux"),
+                None => "Direct Stream · Remux".to_string(),
+            },
+        )
     } else {
         let mbps = (max_bitrate as f64) / 1_000_000.0;
-        (hls_url.clone(), true, format!("HLS · {mbps:.0} Mbps"))
+        let reason_short = transcode_reasons
+            .first()
+            .map(|r| r.replace("NotSupported", ""))
+            .unwrap_or_default();
+        let lbl = if reason_short.is_empty() {
+            format!("Transcode · {mbps:.0} Mbps")
+        } else {
+            format!("Transcode · {mbps:.0} Mbps ({reason_short})")
+        };
+        (hls_url.clone(), true, "Transcode".to_string(), lbl)
     };
 
     let runtime_seconds = first_source
@@ -2341,6 +2531,11 @@ pub async fn get_playback_info(
         direct_url,
         hls_url,
         play_mode_label,
+        play_method,
+        transcode_reasons,
+        video_codec,
+        source_bitrate_bps,
+        max_bitrate_bps: max_bitrate,
         play_session_id,
         poster_url: parsed.poster_url,
         backdrop_url: parsed.backdrop_url,
@@ -3084,4 +3279,148 @@ pub async fn download_remote_subtitle(
         return Err(format!("Download subtitle HTTP {}", resp.status()));
     }
     Ok(())
+}
+
+/// Measures actual server->client throughput (Mbps) and TTFB latency (ms) using Jellyfin's
+/// official `/Playback/BitrateTest?Size=<bytes>` endpoint (zero FFmpeg/transcoder overhead).
+pub async fn measure_server_speed(
+    client: &Client,
+    cfg: &ServerConfig,
+    server_id: Option<&str>,
+    size_bytes: Option<usize>,
+) -> ServerSpeedResult {
+    let Some(srv) = cfg.resolve_jellyfin_server(server_id) else {
+        return ServerSpeedResult {
+            server_id: server_id.unwrap_or_default().to_string(),
+            server_name: String::new(),
+            mbps: 0.0,
+            latency_ms: 0,
+            bytes: 0,
+            ok: false,
+            error: Some("Server not configured".to_string()),
+        };
+    };
+
+    let base = normalize_base_url(&srv.url);
+    let token = srv.token.trim().to_string();
+    let sname = srv.display_name();
+    let sid = srv.id.clone();
+    if base.is_empty() || token.is_empty() {
+        return ServerSpeedResult {
+            server_id: sid,
+            server_name: sname,
+            mbps: 0.0,
+            latency_ms: 0,
+            bytes: 0,
+            ok: false,
+            error: Some("Missing server URL or token".to_string()),
+        };
+    }
+
+    // 1.5 MB default chunk: completes in ~100ms on LAN and ~1.2s on a 10 Mbps remote link.
+    let bytes_req = size_bytes.unwrap_or(1_500_000).clamp(250_000, 5_000_000);
+    let url = format!("{base}/Playback/BitrateTest?Size={bytes_req}");
+    let t_start = std::time::Instant::now();
+
+    let resp = match client
+        .get(&url)
+        .header("Authorization", auth_header(Some(&token)))
+        .timeout(Duration::from_secs(7))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return ServerSpeedResult {
+                server_id: sid,
+                server_name: sname,
+                mbps: 0.0,
+                latency_ms: t_start.elapsed().as_millis() as u64,
+                bytes: 0,
+                ok: false,
+                error: Some(format!("Connection failed: {e}")),
+            };
+        }
+    };
+
+    let t_headers = std::time::Instant::now();
+    let latency_ms = (t_headers - t_start).as_millis() as u64;
+
+    if !resp.status().is_success() {
+        // Fallback ping to /System/Info/Public if BitrateTest is blocked by a reverse proxy
+        let ping_start = std::time::Instant::now();
+        let ping_ok = client
+            .get(format!("{base}/System/Info/Public"))
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false);
+        return ServerSpeedResult {
+            server_id: sid,
+            server_name: sname,
+            mbps: 0.0,
+            latency_ms: if ping_ok {
+                ping_start.elapsed().as_millis() as u64
+            } else {
+                latency_ms
+            },
+            bytes: 0,
+            ok: ping_ok,
+            error: Some(format!("BitrateTest HTTP {}", resp.status())),
+        };
+    }
+
+    match resp.bytes().await {
+        Ok(body) => {
+            let n = body.len();
+            let transfer_secs = t_headers.elapsed().as_secs_f64();
+            let total_secs = t_start.elapsed().as_secs_f64();
+            // On ultra-fast LAN where body arrives in the same packet burst as headers, guard against tiny denominator
+            let eff_secs = if transfer_secs >= 0.015 {
+                transfer_secs
+            } else {
+                total_secs.max(0.005)
+            };
+            let mbps = ((n as f64) * 8.0) / (eff_secs * 1_000_000.0);
+            ServerSpeedResult {
+                server_id: sid,
+                server_name: sname,
+                mbps: (mbps * 10.0).round() / 10.0,
+                latency_ms,
+                bytes: n,
+                ok: n > 0,
+                error: None,
+            }
+        }
+        Err(e) => ServerSpeedResult {
+            server_id: sid,
+            server_name: sname,
+            mbps: 0.0,
+            latency_ms,
+            bytes: 0,
+            ok: false,
+            error: Some(format!("Read failed: {e}")),
+        },
+    }
+}
+
+pub async fn measure_server_speeds(
+    client: &Client,
+    cfg: &ServerConfig,
+    server_ids: Vec<String>,
+) -> Vec<ServerSpeedResult> {
+    let mut set = tokio::task::JoinSet::new();
+    for sid in server_ids {
+        let c = client.clone();
+        let cfg_clone = cfg.clone();
+        set.spawn(async move { measure_server_speed(&c, &cfg_clone, Some(&sid), None).await });
+    }
+    let mut out = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(item) = res {
+            out.push(item);
+        }
+    }
+    out
 }

@@ -487,6 +487,7 @@ async fn jellyfin_playback_info(
     audio_stream_index: Option<u32>,
     burn_subtitle_index: Option<u32>,
     force_transcode: Option<bool>,
+    client_caps: Option<jellyfin::ClientMediaCapabilities>,
 ) -> Result<jellyfin::PlaybackInfo, String> {
     let (servers, pref_lang) = {
         let cfg = state.config.read().await;
@@ -502,8 +503,28 @@ async fn jellyfin_playback_info(
         burn_subtitle_index,
         force_transcode.unwrap_or(false),
         &pref_lang,
+        client_caps.as_ref(),
     )
     .await
+}
+
+#[tauri::command]
+async fn jellyfin_speed_test(
+    state: State<'_, AppState>,
+    server_id: Option<String>,
+    size_bytes: Option<usize>,
+) -> Result<jellyfin::ServerSpeedResult, String> {
+    let servers = state.config.read().await.servers.clone();
+    Ok(jellyfin::measure_server_speed(&state.http, &servers, server_id.as_deref(), size_bytes).await)
+}
+
+#[tauri::command]
+async fn jellyfin_speed_test_batch(
+    state: State<'_, AppState>,
+    server_ids: Vec<String>,
+) -> Result<Vec<jellyfin::ServerSpeedResult>, String> {
+    let servers = state.config.read().await.servers.clone();
+    Ok(jellyfin::measure_server_speeds(&state.http, &servers, server_ids).await)
 }
 
 #[tauri::command]
@@ -1353,6 +1374,8 @@ pub fn run() {
             jellyfin_search,
             jellyfin_episodes,
             jellyfin_playback_info,
+            jellyfin_speed_test,
+            jellyfin_speed_test_batch,
             jellyfin_fetch_subtitle_vtt,
             jellyfin_stop_encoding,
             jellyfin_report_progress,

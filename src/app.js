@@ -12,6 +12,7 @@ import {
   showToast,
 } from "./desktop-kit/app-helpers.js";
 import { checkForGithubUpdate, triggerAppUpdate } from "./desktop-kit/updater.js";
+import { hitchDebug } from "./hitch-debug.js";
 
 const APP_VERSION = "0.4.0";
 
@@ -45,7 +46,15 @@ async function invoke(cmd, args = {}) {
   if (!tauriCore?.invoke) {
     throw new Error("Tauri runtime not available");
   }
-  return tauriCore.invoke(cmd, args);
+  const ipcId = hitchDebug.trackIpcStart(cmd);
+  try {
+    const res = await tauriCore.invoke(cmd, args);
+    hitchDebug.trackIpcEnd(ipcId, cmd, true);
+    return res;
+  } catch (err) {
+    hitchDebug.trackIpcEnd(ipcId, cmd, false, String(err));
+    throw err;
+  }
 }
 
 // ============================================================================
@@ -510,6 +519,190 @@ function resolveJellyfinSources(item) {
 
 let activeServerPickerClose = null;
 
+// ============================================================================
+// GPU Hardware Decode Capability Prober & Server Speed Cache
+// ============================================================================
+let clientMediaCapsPromise = null;
+let clientMediaCaps = {
+  hevc: false,
+  hevc10bit: false,
+  av1: true,
+  vp9: true,
+  mkv: true,
+  ac3: false,
+  eac3: false,
+};
+
+async function probeCodecDecode(contentType, width = 1920, height = 1080, bitrate = 12_000_000) {
+  const probeVideo = document.createElement("video");
+  const canPlay = Boolean(probeVideo.canPlayType && probeVideo.canPlayType(contentType) !== "");
+  const mseOk =
+    typeof MediaSource !== "undefined" &&
+    typeof MediaSource.isTypeSupported === "function" &&
+    MediaSource.isTypeSupported(contentType);
+  let mcSupported = false;
+  let powerEfficient = false;
+  let smooth = false;
+  if (navigator.mediaCapabilities && typeof navigator.mediaCapabilities.decodingInfo === "function") {
+    try {
+      const res = await navigator.mediaCapabilities.decodingInfo({
+        type: "file",
+        video: {
+          contentType,
+          width,
+          height,
+          bitrate,
+          framerate: 30,
+        },
+      });
+      mcSupported = Boolean(res.supported);
+      powerEfficient = Boolean(res.powerEfficient);
+      smooth = Boolean(res.smooth);
+    } catch (_) {}
+  }
+  return {
+    supported: mcSupported || canPlay || mseOk,
+    canPlay,
+    mseOk,
+    powerEfficient,
+    smooth,
+  };
+}
+
+function probeClientMediaCapabilities() {
+  if (clientMediaCapsPromise) return clientMediaCapsPromise;
+  clientMediaCapsPromise = (async () => {
+    const v = document.createElement("video");
+    const [h264, hevcMain, hevcAlt, hevc10, av1, vp9] = await Promise.all([
+      probeCodecDecode('video/mp4; codecs="avc1.640028"'),
+      probeCodecDecode('video/mp4; codecs="hvc1.1.6.L120.90"'),
+      probeCodecDecode('video/mp4; codecs="hev1.1.6.L120.90"'),
+      probeCodecDecode('video/mp4; codecs="hvc1.2.4.L150.B0"', 3840, 2160, 25_000_000),
+      probeCodecDecode('video/mp4; codecs="av01.0.08M.08"'),
+      probeCodecDecode('video/webm; codecs="vp09.00.41.08"'),
+    ]);
+    const mkvDirect =
+      v.canPlayType('video/x-matroska; codecs="avc1.640028"') !== "" ||
+      v.canPlayType('video/webm; codecs="vp9"') !== "";
+    const ac3 = v.canPlayType('audio/mp4; codecs="ac-3"') !== "";
+    const eac3 = v.canPlayType('audio/mp4; codecs="ec-3"') !== "";
+
+    const hevcSupported = hevcMain.supported || hevcAlt.supported;
+    const hevcHw = hevcMain.powerEfficient || hevcAlt.powerEfficient;
+    clientMediaCaps = {
+      hevc: hevcSupported,
+      hevc10bit: hevc10.supported,
+      av1: av1.supported,
+      vp9: vp9.supported,
+      mkv: mkvDirect,
+      ac3,
+      eac3,
+    };
+    const capsStr = [
+      `H264${h264.powerEfficient ? "✓" : ""}`,
+      hevcSupported ? `HEVC${hevc10.supported ? "10" : ""}${hevcHw ? "✓" : ""}` : "HEVC✗",
+      av1.supported ? `AV1${av1.powerEfficient ? "✓" : ""}` : "AV1✗",
+      vp9.supported ? `VP9${vp9.powerEfficient ? "✓" : ""}` : "VP9✗",
+    ].join(" ");
+    hitchDebug.setMediaCaps(capsStr);
+    hitchDebug.logEvent(
+      "media_caps",
+      `GPU/WebView2: ${capsStr}`
+    );
+    return clientMediaCaps;
+  })();
+  return clientMediaCapsPromise;
+}
+
+const SERVER_SPEED_TTL_MS = 5 * 60 * 1000;
+const serverSpeedCache = new Map();
+const serverSpeedInflight = new Map();
+
+function getCachedServerSpeed(serverId) {
+  if (!serverId) return null;
+  const entry = serverSpeedCache.get(serverId);
+  if (!entry) return null;
+  if (Date.now() - entry.testedAt > SERVER_SPEED_TTL_MS) return null;
+  return entry;
+}
+
+async function measureServerSpeeds(serverIds, force = false) {
+  const uniq = Array.from(new Set((serverIds || []).filter(Boolean)));
+  if (uniq.length === 0) return new Map();
+
+  const toFetch = [];
+  const waitPromises = [];
+  for (const sid of uniq) {
+    if (!force && getCachedServerSpeed(sid)) continue;
+    if (serverSpeedInflight.has(sid)) {
+      waitPromises.push(serverSpeedInflight.get(sid));
+    } else {
+      toFetch.push(sid);
+    }
+  }
+
+  if (toFetch.length > 0) {
+    const p = invoke("jellyfin_speed_test_batch", { serverIds: toFetch })
+      .then((results) => {
+        const now = Date.now();
+        if (Array.isArray(results)) {
+          for (const r of results) {
+            const entry = { ...r, testedAt: now };
+            serverSpeedCache.set(r.serverId, entry);
+            hitchDebug.setServerSpeed(r.serverId, entry);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        for (const sid of toFetch) serverSpeedInflight.delete(sid);
+      });
+    for (const sid of toFetch) serverSpeedInflight.set(sid, p);
+    waitPromises.push(p);
+  }
+
+  if (waitPromises.length > 0) {
+    await Promise.allSettled(waitPromises);
+  }
+
+  const out = new Map();
+  for (const sid of uniq) {
+    const entry = serverSpeedCache.get(sid);
+    if (entry) out.set(sid, entry);
+  }
+  return out;
+}
+
+function getEffectiveMaxBitrateBps(serverId, tier) {
+  if (tier && tier.bps) return tier.bps;
+  const sp = getCachedServerSpeed(serverId);
+  if (sp && sp.ok && sp.mbps > 0) {
+    // LAN / fast fiber (>= 45 Mbps): allow unrestricted Direct Play up to 120 Mbps
+    if (sp.mbps >= 45) return 120_000_000;
+    // Constrained / remote link: apply 75% headroom rule so HLS never starves
+    return Math.max(2_000_000, Math.min(40_000_000, Math.round(sp.mbps * 0.75 * 1_000_000)));
+  }
+  return null;
+}
+
+function formatSpeedPillText(sp, fileBitrateMbps = null) {
+  if (!sp || !sp.ok) return { text: "Unreachable", cls: "is-slow" };
+  if (sp.mbps <= 0) return { text: `${sp.latencyMs}ms`, cls: "" };
+  const mbpsLabel = sp.mbps >= 100 ? `${Math.round(sp.mbps)} Mbps` : `${sp.mbps.toFixed(1)} Mbps`;
+  if (fileBitrateMbps && fileBitrateMbps > 0) {
+    if (sp.mbps >= fileBitrateMbps * 1.35) {
+      return { text: `⚡ ${mbpsLabel} · ${sp.latencyMs}ms`, cls: "is-fast" };
+    }
+    if (sp.mbps >= fileBitrateMbps * 0.6) {
+      return { text: `⚡ ${mbpsLabel} · ${sp.latencyMs}ms · Auto-cap`, cls: "is-tight" };
+    }
+    return { text: `⚡ ${mbpsLabel} · ${sp.latencyMs}ms · Tight`, cls: "is-slow" };
+  }
+  if (sp.mbps >= 25) return { text: `⚡ ${mbpsLabel} · ${sp.latencyMs}ms`, cls: "is-fast" };
+  if (sp.mbps >= 8) return { text: `⚡ ${mbpsLabel} · ${sp.latencyMs}ms`, cls: "is-tight" };
+  return { text: `⚡ ${mbpsLabel} · ${sp.latencyMs}ms`, cls: "is-slow" };
+}
+
 function promptChooseServer(title, sources) {
   return new Promise((resolve) => {
     const modal = document.getElementById("serverPickerModal");
@@ -570,7 +763,10 @@ function promptChooseServer(title, sources) {
         <div class="fs-server-picker-opt-main">
           <div class="fs-server-picker-opt-name">${esc(src.serverName || src.serverId)}</div>
           <div class="fs-server-picker-opt-meta">${esc(meta)}</div>
-          <div class="fs-server-picker-spec is-loading" data-spec-server="${esc(src.serverId)}">Checking stream quality…</div>
+          <div class="fs-server-picker-meta-row">
+            <div class="fs-server-picker-spec is-loading" data-spec-server="${esc(src.serverId)}">Checking stream quality…</div>
+            <span class="fs-server-picker-speed" data-speed-server="${esc(src.serverId)}">Testing speed…</span>
+          </div>
         </div>
         <span class="fs-server-picker-opt-action">Play ▶</span>
       `;
@@ -578,15 +774,29 @@ function promptChooseServer(title, sources) {
       listEl.appendChild(btn);
     }
 
-    // Fetch resolution, HDR, bitrate & audio specs across candidate servers in parallel
+    const specsBySrv = new Map();
+    const refreshSpeedBadges = () => {
+      if (done) return;
+      listEl.querySelectorAll("[data-speed-server]").forEach((el) => {
+        const sid = el.dataset.speedServer;
+        const sp = serverSpeedCache.get(sid);
+        if (!sp) return;
+        const spec = specsBySrv.get(sid);
+        const { text, cls } = formatSpeedPillText(sp, spec?.bitrateMbps ?? null);
+        el.textContent = text;
+        el.className = `fs-server-picker-speed${cls ? ` ${cls}` : ""}`;
+      });
+    };
+
+    // Fetch resolution, HDR, bitrate & audio specs AND measure server throughput in parallel
     invoke("jellyfin_source_specs", {
       sources: sources.map((s) => ({ serverId: s.serverId, itemId: s.itemId })),
     })
       .then((specs) => {
         if (done || !Array.isArray(specs)) return;
-        const bySrv = new Map(specs.map((sp) => [sp.serverId, sp]));
+        for (const sp of specs) specsBySrv.set(sp.serverId, sp);
         listEl.querySelectorAll("[data-spec-server]").forEach((el) => {
-          const sp = bySrv.get(el.dataset.specServer);
+          const sp = specsBySrv.get(el.dataset.specServer);
           el.classList.remove("is-loading");
           if (sp && sp.summary) {
             el.textContent = sp.summary;
@@ -594,6 +804,7 @@ function promptChooseServer(title, sources) {
             el.hidden = true;
           }
         });
+        refreshSpeedBadges();
       })
       .catch(() => {
         if (done) return;
@@ -601,6 +812,10 @@ function promptChooseServer(title, sources) {
           el.hidden = true;
         });
       });
+
+    measureServerSpeeds(sources.map((s) => s.serverId)).then(() => {
+      refreshSpeedBadges();
+    });
 
     closeBtn?.addEventListener("click", onCancel);
     modal.addEventListener("click", onBackdrop);
@@ -701,10 +916,10 @@ async function pickSeerrServerForRequest(title, is4k) {
 }
 
 function statusLabel(mediaStatus, jfId) {
-  if (jfId || mediaStatus === 5) return { text: "Available", cls: "ok", statusKey: "available" };
-  if (mediaStatus === 4) return { text: "Partial", cls: "warn", statusKey: "partial" };
-  if (mediaStatus === 3) return { text: "Processing", cls: "purple", statusKey: "processing" };
-  if (mediaStatus === 2) return { text: "Pending", cls: "warn", statusKey: "processing" };
+  if (jfId || mediaStatus === 5) return { text: "Available", cls: "ok", statusKey: "available", icon: "check", weight: "fill" };
+  if (mediaStatus === 4) return { text: "Partial", cls: "warn", statusKey: "partial", icon: "circle-half", weight: "fill" };
+  if (mediaStatus === 3) return { text: "Processing", cls: "purple", statusKey: "processing", icon: "arrow-down", weight: "fill" };
+  if (mediaStatus === 2) return { text: "Pending", cls: "warn", statusKey: "processing", icon: "hourglass", weight: "fill" };
   return null;
 }
 
@@ -880,9 +1095,11 @@ function rgbToVibrantHex(r, g, b) {
 
 function computeVibrantColorFromImage(img) {
   if (!sampleCtx) return null;
+  const t0 = performance.now();
   sampleCtx.clearRect(0, 0, 24, 36);
   sampleCtx.drawImage(img, 0, 0, 24, 36);
   const { data } = sampleCtx.getImageData(0, 0, 24, 36);
+  hitchDebug.recordSpan("poster:sample", performance.now() - t0);
 
   let rSum = 0;
   let gSum = 0;
@@ -1628,10 +1845,21 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     ? `<img src="${esc(posterUrl)}" alt="${esc(title)}" />`
     : `<div class="fs-poster-fallback">${esc(title)}</div>`;
 
+  const canvasBackdrop = document.getElementById("detailCanvasBackdrop");
+  if (canvasBackdrop) {
+    if (backdropUrl) {
+      canvasBackdrop.style.backgroundImage = `url("${backdropUrl.replace(/"/g, '\\"')}")`;
+      canvasBackdrop.style.transform = "translate3d(0, 0, 0)";
+      canvasBackdrop.hidden = false;
+    } else {
+      canvasBackdrop.style.backgroundImage = "";
+      canvasBackdrop.hidden = true;
+    }
+  }
+
   body.innerHTML = `
     <div class="fs-detail-wrap">
       <div class="fs-detail-hero">
-        ${backdropUrl ? `<div class="fs-detail-backdrop" style="background-image:url('${esc(backdropUrl)}')"></div>` : ""}
         <div class="fs-detail-hero-inner">
           <div class="fs-detail-poster">${posterHtml}</div>
           <div class="fs-detail-main">
@@ -1703,10 +1931,23 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     const btnPlay = document.createElement("button");
     btnPlay.type = "button";
     btnPlay.className = "ui-btn is-accent";
-    btnPlay.textContent = hasResume ? `▶ Resume (${fmtTime(resumeSec)})` : "▶ Play Now";
+    const syncDetailPlayButton = () => {
+      const srcSec =
+        activeDetailSource && activeDetailSource.playbackPositionTicks != null
+          ? activeDetailSource.playbackPositionTicks / 10_000_000
+          : resumeSec;
+      const srcPct =
+        activeDetailSource && activeDetailSource.playedPercentage != null
+          ? activeDetailSource.playedPercentage
+          : item.playedPercentage || 0;
+      const srcHasResume = srcSec > 15 || (srcPct > 1 && srcPct < 96);
+      btnPlay.textContent = srcHasResume && srcSec > 15 ? `▶ Resume (${fmtTime(srcSec)})` : "▶ Play Now";
+      btnPlay.dataset.hasResume = srcHasResume ? "1" : "0";
+    };
+    syncDetailPlayButton();
     btnPlay.addEventListener("click", () =>
       playJellyfinItem(activeDetailSource?.itemId || finalJfId, buildPlayHint({
-        forceFromStart: !hasResume,
+        forceFromStart: btnPlay.dataset.hasResume !== "1",
       }))
     );
     ctaContainer.appendChild(btnPlay);
@@ -1730,14 +1971,8 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     btnMpv.textContent = "Open in MPV";
     btnMpv.addEventListener("click", async () => {
       try {
-        let targetId = finalJfId;
-        let targetServerId = activeDetailSource?.serverId || initialServerId || null;
-        if (detailSources.length >= 2) {
-          const picked = await promptChooseServer(title, detailSources);
-          if (!picked) return;
-          targetId = picked.itemId;
-          targetServerId = picked.serverId;
-        }
+        const targetId = activeDetailSource?.itemId || finalJfId;
+        const targetServerId = activeDetailSource?.serverId || initialServerId || null;
         const info = await invoke("jellyfin_playback_info", {
           itemId: targetId,
           serverId: targetServerId,
@@ -1754,51 +1989,226 @@ async function openMediaDetail(rawItem, { pushHistory = true } = {}) {
     });
     ctaContainer.appendChild(btnMpv);
 
-    // Show available server pills on the Detail page when 2+ servers have this title
-    if (detailSources.length >= 2 && ctaContainer.parentElement) {
-      const srvRow = document.createElement("div");
-      srvRow.className = "fs-detail-servers-row";
-      const lbl = document.createElement("span");
-      lbl.className = "ui-subtag";
-      lbl.textContent = "Servers:";
-      srvRow.appendChild(lbl);
-      for (const src of detailSources) {
-        const pill = document.createElement("button");
-        pill.type = "button";
-        pill.className = `fs-detail-server-pill${
-          activeDetailSource?.serverId === src.serverId ? " active" : ""
-        }`;
-        const sec = (src.playbackPositionTicks || 0) / 10_000_000;
-        pill.textContent = sec > 15 ? `${src.serverName} (${fmtTime(sec)})` : src.serverName;
-        pill.title = `Play from ${src.serverName}`;
-        pill.addEventListener("click", async () => {
-          activeDetailSource = src;
-          srvRow.querySelectorAll(".fs-detail-server-pill").forEach((p) => p.classList.remove("active"));
-          pill.classList.add("active");
-          if (mediaType === "tv") {
-            try {
-              const newEps = await invoke("jellyfin_episodes", {
-                seriesId: src.itemId,
-                serverId: src.serverId,
-              });
-              if (token !== state.detailToken || activeDetailSource !== src) return;
-              renderDetailEpisodes(newEps || []);
-              showToast(`Showing episodes from ${src.serverName}`, "ok");
-            } catch (err) {
-              if (token !== state.detailToken || activeDetailSource !== src) return;
-              showToast(String(err), "danger");
-            }
-          } else {
-            playJellyfinItem(src.itemId, buildPlayHint({
-              serverId: src.serverId,
-              explicitServerId: true,
-              resumeSeconds: sec,
-            }));
-          }
-        });
-        srvRow.appendChild(pill);
+    // Rich Server Source Selector Dropdown (shows resolution, HDR, codec, bitrate & live server speed)
+    // Works cleanly for 1 server (info bar) or 2–20+ servers (scrollable portaled dropdown).
+    if (detailSources.length >= 1 && ctaContainer.parentElement) {
+      const multi = detailSources.length >= 2;
+      const wrap = document.createElement("div");
+      wrap.className = "fs-detail-source-wrap";
+
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = `fs-detail-source-trigger${multi ? " is-selectable" : " is-single"}`;
+      if (multi) {
+        trigger.setAttribute("aria-haspopup", "listbox");
+        trigger.setAttribute("aria-expanded", "false");
+      } else {
+        trigger.title = "Active Jellyfin source & server speed";
       }
-      ctaContainer.insertAdjacentElement("afterend", srvRow);
+
+      const specsBySrv = new Map();
+      let menuEl = null;
+      let cleanupMenu = null;
+
+      const renderTrigger = () => {
+        const cur = activeDetailSource || detailSources[0];
+        const sp = cur ? specsBySrv.get(cur.serverId) : null;
+        const spd = cur ? serverSpeedCache.get(cur.serverId) : null;
+        const specHtml = sp?.summary
+          ? `<span class="fs-server-picker-spec">${esc(sp.summary)}</span>`
+          : specsBySrv.size === 0
+            ? `<span class="fs-server-picker-spec is-loading">Checking quality…</span>`
+            : "";
+        let speedHtml = `<span class="fs-server-picker-speed">Testing speed…</span>`;
+        if (spd) {
+          const { text, cls } = formatSpeedPillText(spd, sp?.bitrateMbps ?? null);
+          speedHtml = `<span class="fs-server-picker-speed${cls ? ` ${cls}` : ""}">${esc(text)}</span>`;
+        }
+        const countHtml = multi
+          ? `<span class="fs-detail-source-count">${detailSources.length} servers</span><svg class="fs-detail-source-chev" width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></svg>`
+          : "";
+        trigger.innerHTML = `
+          <span class="fs-detail-source-main">
+            <span class="fs-detail-source-top">
+              <span class="fs-detail-source-kicker">Server</span>
+              <span class="fs-detail-source-name">${esc(cur?.serverName || cur?.serverId || "Jellyfin")}</span>
+              ${speedHtml}
+            </span>
+            ${specHtml}
+          </span>
+          ${countHtml ? `<span class="fs-detail-source-right">${countHtml}</span>` : ""}
+        `;
+      };
+
+      const renderMenuOptions = () => {
+        if (!menuEl) return;
+        const list = menuEl.querySelector(".fs-detail-source-list");
+        if (!list) return;
+        list.innerHTML = "";
+        for (const src of detailSources) {
+          const isSelected = activeDetailSource?.serverId === src.serverId;
+          const sp = specsBySrv.get(src.serverId);
+          const spd = serverSpeedCache.get(src.serverId);
+          const sec = (src.playbackPositionTicks || 0) / 10_000_000;
+          const resumeTag = sec > 15 ? `<span class="fs-detail-source-resume">Resume ${fmtTime(sec)}</span>` : "";
+          const specText = sp?.summary
+            ? `<span class="fs-server-picker-spec">${esc(sp.summary)}</span>`
+            : specsBySrv.size === 0
+              ? `<span class="fs-server-picker-spec is-loading">Checking stream quality…</span>`
+              : `<span class="fs-server-picker-spec is-loading">Stream info unavailable</span>`;
+          let speedPill = `<span class="fs-server-picker-speed">Testing speed…</span>`;
+          if (spd) {
+            const { text, cls } = formatSpeedPillText(spd, sp?.bitrateMbps ?? null);
+            speedPill = `<span class="fs-server-picker-speed${cls ? ` ${cls}` : ""}">${esc(text)}</span>`;
+          }
+          const opt = document.createElement("button");
+          opt.type = "button";
+          opt.role = "option";
+          opt.setAttribute("aria-selected", isSelected ? "true" : "false");
+          opt.className = `fs-detail-source-opt${isSelected ? " is-selected" : ""}`;
+          opt.innerHTML = `
+            <div class="fs-detail-source-opt-body">
+              <div class="fs-detail-source-opt-top">
+                <span class="fs-detail-source-opt-name">${esc(src.serverName || src.serverId)}</span>
+                ${resumeTag}
+                ${speedPill}
+              </div>
+              <div class="fs-detail-source-opt-sub">${specText}</div>
+            </div>
+            <span class="fs-detail-source-opt-check">${isSelected ? "✓" : ""}</span>
+          `;
+          opt.addEventListener("click", async () => {
+            const changed = activeDetailSource?.serverId !== src.serverId;
+            activeDetailSource = src;
+            closeMenu();
+            renderTrigger();
+            syncDetailPlayButton();
+            if (changed && mediaType === "tv") {
+              try {
+                const newEps = await invoke("jellyfin_episodes", {
+                  seriesId: src.itemId,
+                  serverId: src.serverId,
+                });
+                if (token !== state.detailToken || activeDetailSource !== src) return;
+                renderDetailEpisodes(newEps || []);
+                showToast(`Switched episodes to ${src.serverName}`, "ok");
+              } catch (err) {
+                if (token !== state.detailToken || activeDetailSource !== src) return;
+                showToast(String(err), "danger");
+              }
+            }
+          });
+          list.appendChild(opt);
+        }
+      };
+
+      const closeMenu = () => {
+        if (cleanupMenu) {
+          cleanupMenu();
+          cleanupMenu = null;
+        }
+        if (menuEl) {
+          menuEl.remove();
+          menuEl = null;
+        }
+        trigger.classList.remove("is-open");
+        if (multi) trigger.setAttribute("aria-expanded", "false");
+      };
+
+      const openMenu = () => {
+        if (!multi) return;
+        if (menuEl) {
+          closeMenu();
+          return;
+        }
+        const rect = trigger.getBoundingClientRect();
+        menuEl = document.createElement("div");
+        menuEl.className = "fs-detail-source-menu";
+        menuEl.setAttribute("role", "listbox");
+        menuEl.innerHTML = `<div class="fs-detail-source-list hi-scroll"></div>`;
+        document.body.appendChild(menuEl);
+        renderMenuOptions();
+        attachHumanScroll(menuEl.querySelector(".fs-detail-source-list"));
+
+        const desiredW = Math.max(rect.width, 360);
+        const maxW = Math.min(desiredW, window.innerWidth - 24);
+        const left = Math.max(12, Math.min(rect.left, window.innerWidth - maxW - 12));
+        menuEl.style.width = `${maxW}px`;
+        menuEl.style.left = `${left}px`;
+
+        const spaceBelow = window.innerHeight - rect.bottom - 12;
+        const spaceAbove = rect.top - 12;
+        const menuH = Math.min(menuEl.offsetHeight || 240, 290);
+        if (spaceBelow >= Math.min(menuH, 180) || spaceBelow >= spaceAbove) {
+          menuEl.style.top = `${rect.bottom + 6}px`;
+          menuEl.style.bottom = "auto";
+        } else {
+          menuEl.style.top = "auto";
+          menuEl.style.bottom = `${window.innerHeight - rect.top + 6}px`;
+        }
+
+        trigger.classList.add("is-open");
+        trigger.setAttribute("aria-expanded", "true");
+
+        const onOutside = (e) => {
+          if (!menuEl || menuEl.contains(e.target) || trigger.contains(e.target)) return;
+          closeMenu();
+        };
+        const onKey = (e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            closeMenu();
+          }
+        };
+        const onScrollOrResize = (e) => {
+          if (menuEl && e.target && menuEl.contains(e.target)) return;
+          closeMenu();
+        };
+        document.addEventListener("pointerdown", onOutside, true);
+        document.addEventListener("keydown", onKey, true);
+        window.addEventListener("resize", onScrollOrResize);
+        document.getElementById("mainWorkspace")?.addEventListener("scroll", onScrollOrResize, { passive: true });
+        cleanupMenu = () => {
+          document.removeEventListener("pointerdown", onOutside, true);
+          document.removeEventListener("keydown", onKey, true);
+          window.removeEventListener("resize", onScrollOrResize);
+          document.getElementById("mainWorkspace")?.removeEventListener("scroll", onScrollOrResize);
+        };
+      };
+
+      if (multi) {
+        trigger.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openMenu();
+        });
+      }
+
+      renderTrigger();
+      wrap.appendChild(trigger);
+      ctaContainer.insertAdjacentElement("afterend", wrap);
+
+      // Fetch stream specs (resolution, HDR, codec, bitrate, audio) + server speeds in parallel
+      invoke("jellyfin_source_specs", {
+        sources: detailSources.map((s) => ({ serverId: s.serverId, itemId: s.itemId })),
+      })
+        .then((specs) => {
+          if (token !== state.detailToken || !Array.isArray(specs)) return;
+          for (const sp of specs) specsBySrv.set(sp.serverId, sp);
+          renderTrigger();
+          renderMenuOptions();
+        })
+        .catch(() => {
+          if (token !== state.detailToken) return;
+          specsBySrv.set("__done__", {});
+          renderTrigger();
+          renderMenuOptions();
+        });
+
+      measureServerSpeeds(detailSources.map((s) => s.serverId)).then(() => {
+        if (token !== state.detailToken) return;
+        renderTrigger();
+        renderMenuOptions();
+      });
     }
   } else if (discoveredTmdb && state.seerrConnected) {
     const canRequest = !mediaStatus || mediaStatus === 1;
@@ -3629,10 +4039,11 @@ function createPosterCardElement(raw, source, parentReactiveCard) {
     ? `<div class="fs-progress-track"><div class="fs-progress-fill" style="width:${item.playedPercentage.toFixed(1)}%"></div></div>`
     : "";
 
+  const phStatus = window.phIcon || (() => "");
   const badgeHtml = isCollection
-    ? `<span class="fs-badge purple">${esc(item.subtitle || "Box Set")}</span>`
+    ? `<span class="fs-badge purple is-icon-only" title="${esc(item.subtitle || "Box Set")}" aria-label="${esc(item.subtitle || "Box Set")}">${phStatus("folders", "fill", 14)}</span>`
     : badge
-    ? `<span class="fs-badge ${badge.cls}">${esc(badge.text)}</span>`
+    ? `<span class="fs-badge ${badge.cls} is-icon-only" title="${esc(badge.text === "Partial" ? "Partially Available" : badge.text)}" aria-label="${esc(badge.text)}">${phStatus(badge.icon, badge.weight, 14)}</span>`
     : "<span></span>";
   const typeTag = `<span class="fs-badge is-poster-type">${
     isCollection ? "Collection" : item.mediaType === "tv" ? "Series" : "Movie"
@@ -3946,19 +4357,13 @@ function selectInspectorItem(item) {
     const applyInspectorColor = (color) => {
       if (!color || state.selectedItem?.key !== item.key) return;
       if (posterBox) {
-        posterBox.style.boxShadow = `0 6px 20px -4px color-mix(in srgb, ${color} 55%, transparent)`;
-      }
-      if (inspectorCard) {
-        applyReactiveCardGlow(inspectorCard, color);
+        posterBox.style.boxShadow = `0 0 16px -2px color-mix(in srgb, ${color} 52%, transparent), 0 5px 16px -3px color-mix(in srgb, ${color} 45%, transparent)`;
       }
     };
     if (posterColorCache.has(item.posterUrl)) {
       applyInspectorColor(posterColorCache.get(item.posterUrl));
     }
     getPosterColor(item.posterUrl).then(applyInspectorColor);
-  } else if (inspectorCard) {
-    inspectorCard.style.removeProperty("--card-glow");
-    inspectorCard.style.removeProperty("--card-accent");
   }
 
   const actions = body.querySelector('[data-role="inspector-actions"]');
@@ -4134,6 +4539,11 @@ async function loadJellyfinHome() {
     updateTopbarTelemetry();
     renderDockQueues();
     await loadLibraryPage(true);
+    // Warm server throughput cache silently in background so Auto quality & server picker are instant
+    const enabledIds = getEnabledJellyfinServers().map((s) => s.id);
+    if (enabledIds.length > 0) {
+      measureServerSpeeds(enabledIds).catch(() => {});
+    }
   } catch (_) {
     state.jellyfinConnected = false;
     state.serverStatuses = [];
@@ -4721,7 +5131,13 @@ function getEffectiveDuration() {
   return metaDur;
 }
 
+function hidePlayerControlsImmediate() {
+  clearTimeout(state.controlsHideTimer);
+  playerStage.classList.remove("is-controls-visible");
+}
+
 function revealPlayerControls() {
+  if (cinemaCurtainActive) return;
   playerStage.classList.add("is-controls-visible");
   playerStage.classList.remove("is-idle-cursor");
   clearTimeout(state.controlsHideTimer);
@@ -5211,8 +5627,10 @@ function detectBakedLetterbox(vw, vh, now) {
   if (!detect.ctx) return;
 
   try {
+    const tDetect0 = performance.now();
     detect.ctx.drawImage(videoEl, 0, 0, vw, vh, 0, 0, AMBI_DETECT_W, AMBI_DETECT_H);
     const data = detect.ctx.getImageData(0, 0, AMBI_DETECT_W, AMBI_DETECT_H).data;
+    hitchDebug.recordSpan("ambilight:detect", performance.now() - tDetect0);
 
     let maxFrameLuma = 0;
     for (let i = 0; i < data.length; i += 4) {
@@ -5596,6 +6014,7 @@ function sampleAmbilightFrame(forceImmediate = false) {
     : Math.min(1.0, Math.max(0.18, 1 - Math.exp(-dt / 95)));
 
   try {
+    const tPaint0 = performance.now();
     const output = paintAmbilightPipeline(
       vw, vh, activeCrop,
       picX, picY, picW, picH,
@@ -5613,6 +6032,7 @@ function sampleAmbilightFrame(forceImmediate = false) {
       outerCtx.clearRect(0, 0, AMBI_W, AMBI_H);
       outerCtx.drawImage(output, 0, 0);
     }
+    hitchDebug.recordSpan("ambilight:sample", performance.now() - tPaint0, mode);
 
     ambilightPrimed = true;
     if (!pane.classList.contains("has-ambilight")) {
@@ -5930,6 +6350,8 @@ let mediaSourceAbort = null;
 
 async function destroyHlsAndSession() {
   clearPlaybackStallWatchdog();
+  clearHlsRebufferCushion();
+  hlsFragLoadingStartedAt = 0;
   if (mediaSourceAbort) {
     mediaSourceAbort.abort();
     mediaSourceAbort = null;
@@ -6292,12 +6714,51 @@ function renderGearPopover() {
     });
     gearPopover.appendChild(btn);
   }
+
+  const sep3 = document.createElement("hr");
+  sep3.className = "fs-pop-sep";
+  gearPopover.appendChild(sep3);
+
+  const statsBtn = document.createElement("button");
+  statsBtn.type = "button";
+  const statsOn = hitchDebug.isEnabled();
+  statsBtn.className = `fs-pop-opt${statsOn ? " is-selected" : ""}`;
+  statsBtn.innerHTML = `<span>Stats for Nerds (F9)</span><span class="fs-pop-check">${statsOn ? "✓" : ""}</span>`;
+  statsBtn.addEventListener("click", () => {
+    hitchDebug.toggleHud();
+    closePlayerPopovers();
+  });
+  gearPopover.appendChild(statsBtn);
 }
 
 let playbackStallTimer = null;
 let playbackStallTime = -1;
 let playbackStallAttempts = 0;
 let playbackLastAdvancingTime = -1;
+let hlsFragLoadingStartedAt = 0;
+let hlsRebuffering = false;
+let hlsRebufferTimer = null;
+
+function clearHlsRebufferCushion() {
+  hlsRebuffering = false;
+  if (hlsRebufferTimer !== null) {
+    clearTimeout(hlsRebufferTimer);
+    hlsRebufferTimer = null;
+  }
+}
+
+function getVideoBufferAheadSec() {
+  if (!videoEl || !videoEl.buffered || videoEl.buffered.length === 0) return 0;
+  const cur = videoEl.currentTime || 0;
+  for (let i = 0; i < videoEl.buffered.length; i++) {
+    const start = videoEl.buffered.start(i);
+    const end = videoEl.buffered.end(i);
+    if (cur >= start - 0.5 && cur <= end + 0.5) {
+      return Math.max(0, end - cur);
+    }
+  }
+  return 0;
+}
 
 function clearPlaybackStallWatchdog() {
   if (playbackStallTimer !== null) {
@@ -6316,6 +6777,12 @@ function tryNudgeOverBufferHole(maxHoleSec = 3.0) {
     const end = videoEl.buffered.end(i);
     if (start > cur + 0.02 && start - cur <= maxHoleSec && end > start + 0.1) {
       try {
+        hitchDebug.logEvent(
+          "stall_nudge",
+          `Nudged over buffer hole ${(start - cur).toFixed(2)}s -> ${(start + 0.05).toFixed(2)}s`,
+          hitchDebug.snapshotContext(),
+          true
+        );
         videoEl.currentTime = start + 0.05;
         videoEl.play().catch(() => {});
         return true;
@@ -6330,6 +6797,7 @@ function armPlaybackStallWatchdog() {
     !videoEl ||
     videoEl.paused ||
     videoEl.ended ||
+    hlsRebuffering ||
     state.isScrubbing ||
     state.preshow.active ||
     state.singleTrailerActive ||
@@ -6340,12 +6808,17 @@ function armPlaybackStallWatchdog() {
   }
   if (playbackStallTimer !== null) return;
   playbackStallTime = videoEl.currentTime || 0;
+  const armedAt = performance.now();
+  // During initial startup (readyState < 2), give Jellyfin/FFmpeg generous time (16s) before intervening
+  const initialDelayMs = videoEl.readyState < 2 ? 16000 : 5000;
+
   const tick = () => {
     playbackStallTimer = null;
     if (
       !videoEl ||
       videoEl.paused ||
       videoEl.ended ||
+      hlsRebuffering ||
       state.isScrubbing ||
       state.preshow.active ||
       state.singleTrailerActive ||
@@ -6359,11 +6832,25 @@ function armPlaybackStallWatchdog() {
       clearPlaybackStallWatchdog();
       return;
     }
+    // Never abort an actively downloading HLS segment unless it's been stuck for > 12s
+    if (state.hls && hlsFragLoadingStartedAt > 0) {
+      const loadAge = performance.now() - hlsFragLoadingStartedAt;
+      if (loadAge < 12000 && performance.now() - armedAt < 20000) {
+        playbackStallTimer = setTimeout(tick, 3000);
+        return;
+      }
+    }
     playbackStallAttempts++;
+    hitchDebug.logEvent(
+      "stall_watchdog",
+      `Stall recovery attempt #${playbackStallAttempts} at ${cur.toFixed(2)}s (rs=${videoEl.readyState})`,
+      hitchDebug.snapshotContext(),
+      true
+    );
     if (tryNudgeOverBufferHole(3.0)) {
       playbackStallTime = videoEl.currentTime || cur;
       if (playbackStallAttempts < 4) {
-        playbackStallTimer = setTimeout(tick, 3500);
+        playbackStallTimer = setTimeout(tick, 4500);
       }
       return;
     }
@@ -6385,21 +6872,121 @@ function armPlaybackStallWatchdog() {
       } catch (_) {}
     }
     if (playbackStallAttempts < 4) {
-      playbackStallTimer = setTimeout(tick, 4000);
+      playbackStallTimer = setTimeout(tick, 5500);
     }
   };
-  playbackStallTimer = setTimeout(tick, 3500);
+  playbackStallTimer = setTimeout(tick, initialDelayMs);
 }
 
-function attachMediaSource(info, startAtSeconds, autoPlay) {
+function getPlaybackTransitionMode(uiPrefs = state.config?.ui) {
+  const raw = uiPrefs?.playbackTransitionMode;
+  if (raw === "smart" || raw === "fade" || raw === "artwork") return raw;
+  return "smart";
+}
+
+function shouldUseCinemaFade(fromPreshow = false) {
+  const mode = getPlaybackTransitionMode();
+  if (mode === "fade") return true;
+  if (mode === "artwork") return false;
+  return Boolean(fromPreshow);
+}
+
+let cinemaCurtainGen = 0;
+let cinemaCurtainActive = false;
+
+function clearCinemaCurtain() {
+  cinemaCurtainGen++;
+  cinemaCurtainActive = false;
+  const el = document.getElementById("cinemaTransitionCurtain");
+  if (!el) return;
+  el.classList.add("is-instant");
+  el.classList.remove("is-black");
+  void el.offsetWidth;
+  el.classList.remove("is-instant");
+}
+
+function fadeCinemaCurtainToBlack(instant = false) {
+  const gen = ++cinemaCurtainGen;
+  cinemaCurtainActive = true;
+  hidePlayerControlsImmediate();
+  const el = document.getElementById("cinemaTransitionCurtain");
+  if (!el) return Promise.resolve(gen);
+  if (instant) {
+    el.classList.add("is-instant", "is-black");
+    void el.offsetWidth;
+    el.classList.remove("is-instant");
+    return Promise.resolve(gen);
+  }
+  el.classList.remove("is-instant");
+  if (el.classList.contains("is-black")) return Promise.resolve(gen);
+  el.classList.add("is-black");
+  return new Promise((res) => setTimeout(() => res(gen), 360));
+}
+
+function revealCinemaCurtainWhenReady(gen, timeoutMs = 4500) {
+  const el = document.getElementById("cinemaTransitionCurtain");
+  if (!el) {
+    cinemaCurtainActive = false;
+    return;
+  }
+  let done = false;
+  const reveal = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    videoEl.removeEventListener("playing", onFrameReady);
+    videoEl.removeEventListener("canplay", onFrameReady);
+    videoEl.removeEventListener("loadeddata", onFrameReady);
+    videoEl.removeEventListener("error", reveal);
+    if (gen !== cinemaCurtainGen) return;
+    hidePlayerControlsImmediate();
+    requestAnimationFrame(() => {
+      if (gen !== cinemaCurtainGen) return;
+      el.classList.remove("is-instant", "is-black");
+      setTimeout(() => {
+        if (gen === cinemaCurtainGen) cinemaCurtainActive = false;
+      }, 420);
+    });
+  };
+  const onFrameReady = () => {
+    if (videoEl.readyState >= 2) reveal();
+  };
+  const timer = setTimeout(reveal, timeoutMs);
+  if (videoEl.readyState >= 2 && !videoEl.paused) {
+    reveal();
+    return;
+  }
+  videoEl.addEventListener("playing", onFrameReady, { once: true });
+  videoEl.addEventListener("canplay", onFrameReady, { once: true });
+  videoEl.addEventListener("loadeddata", onFrameReady, { once: true });
+  videoEl.addEventListener("error", reveal, { once: true });
+}
+
+function attachMediaSource(info, startAtSeconds, autoPlay, opts = {}) {
   clearPlaybackStallWatchdog();
+  clearHlsRebufferCushion();
+  hlsFragLoadingStartedAt = 0;
   if (mediaSourceAbort) {
     mediaSourceAbort.abort();
   }
   const ac = new AbortController();
   mediaSourceAbort = ac;
 
-  videoEl.poster = info.backdropUrl || info.posterUrl || "";
+  const cachedSp = getCachedServerSpeed(info.serverId);
+  hitchDebug.setPlaybackMeta({
+    serverId: info.serverId,
+    server: info.serverName || info.serverId,
+    playMethod: info.playMethod || (info.isHls ? "HLS" : "DirectPlay"),
+    playModeLabel: info.playModeLabel || "",
+    videoCodec: info.videoCodec || "?",
+    isHls: Boolean(info.isHls),
+    srcMbps: info.sourceBitrateBps ? Number((info.sourceBitrateBps / 1_000_000).toFixed(1)) : null,
+    capMbps: info.maxBitrateBps ? Number((info.maxBitrateBps / 1_000_000).toFixed(1)) : null,
+    srvSpeedMbps: cachedSp?.mbps ?? null,
+    reasons: info.transcodeReasons?.length ? info.transcodeReasons : undefined,
+  });
+
+  videoEl.poster = opts.suppressPoster ? "" : info.backdropUrl || info.posterUrl || "";
 
   const onReady = () => {
     if (ac.signal.aborted) return;
@@ -6426,10 +7013,11 @@ function attachMediaSource(info, startAtSeconds, autoPlay) {
     const hls = new window.Hls({
       enableWorker: true,
       lowLatencyMode: false,
+      startFragPrefetch: true,
       backBufferLength: 30,
-      maxBufferLength: 30,
-      maxMaxBufferLength: 60,
-      maxBufferSize: 60 * 1000 * 1000,
+      maxBufferLength: 45,
+      maxMaxBufferLength: 90,
+      maxBufferSize: 120 * 1000 * 1000,
       maxBufferHole: 1.0,
       nudgeOffset: 0.2,
       nudgeMaxRetry: 12,
@@ -6444,6 +7032,7 @@ function attachMediaSource(info, startAtSeconds, autoPlay) {
     let lastMediaRecoverAt = 0;
     let mediaRecoverCount = 0;
     let lastNetworkRecoverAt = 0;
+    let fragCount = 0;
     state.hls = hls;
     hls.loadSource(info.streamUrl);
     hls.attachMedia(videoEl);
@@ -6460,12 +7049,66 @@ function attachMediaSource(info, startAtSeconds, autoPlay) {
       }
       reportProgress("start");
     });
+    hls.on(window.Hls.Events.FRAG_LOADING, () => {
+      if (ac.signal.aborted) return;
+      hlsFragLoadingStartedAt = performance.now();
+    });
+    hls.on(window.Hls.Events.FRAG_LOADED, (_ev, data) => {
+      if (ac.signal.aborted) return;
+      hlsFragLoadingStartedAt = 0;
+      fragCount++;
+      const st = data?.frag?.stats;
+      if (!st || !st.loading) return;
+      const totalMs = Math.max(0, (st.loading.end || 0) - (st.loading.start || 0));
+      const ttfbMs = st.loading.first ? Math.max(0, st.loading.first - st.loading.start) : 0;
+      const dlMs = st.loading.first ? Math.max(1, st.loading.end - st.loading.first) : Math.max(1, totalMs);
+      const bytes = st.loaded || st.total || 0;
+      const dlMbps = bytes > 0 ? (bytes * 8) / (dlMs * 1000) : 0;
+      hitchDebug.recordHlsFragment({
+        sn: data.frag.sn,
+        totalMs,
+        ttfbMs,
+        dlMs,
+        dlMbps,
+        kb: Math.round(bytes / 1024),
+        dur: data.frag.duration || 0,
+      });
+    });
+    hls.on(window.Hls.Events.FRAG_BUFFERED, () => {
+      if (ac.signal.aborted || !hlsRebuffering) return;
+      const buf = getVideoBufferAheadSec();
+      if (buf >= 4.5) {
+        clearHlsRebufferCushion();
+        hitchDebug.logEvent("hls_rebuffer_done", `Resuming playback with ${buf.toFixed(1)}s buffered`, hitchDebug.snapshotContext());
+        videoEl.play().catch(() => {});
+      }
+    });
     hls.on(window.Hls.Events.ERROR, (_ev, data) => {
       if (!data || ac.signal.aborted) return;
+      hlsFragLoadingStartedAt = 0;
+      hitchDebug.logEvent(
+        data.fatal ? "hls_fatal" : "hls_warn",
+        `${data.type}/${data.details}${data.reason ? `: ${data.reason}` : ""}`,
+        hitchDebug.snapshotContext(),
+        Boolean(data.fatal || data.details === window.Hls.ErrorDetails.BUFFER_STALLED_ERROR)
+      );
       if (!data.fatal) {
         if (data.details === window.Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
           if (!tryNudgeOverBufferHole(2.5)) {
-            armPlaybackStallWatchdog();
+            const buf = getVideoBufferAheadSec();
+            if (!videoEl.paused && !videoEl.ended && buf < 0.3 && !hlsRebuffering) {
+              // Brief rebuffer cushion: pause up to 6s until ~4.5s accumulates so it doesn't stutter every 3s
+              hlsRebuffering = true;
+              videoEl.pause();
+              hitchDebug.logEvent("hls_rebuffer_start", `Pausing to rebuild buffer cushion (buf=${buf.toFixed(2)}s)`, hitchDebug.snapshotContext(), true);
+              hlsRebufferTimer = setTimeout(() => {
+                if (!hlsRebuffering || ac.signal.aborted) return;
+                clearHlsRebufferCushion();
+                videoEl.play().catch(() => {});
+              }, 6000);
+            } else {
+              armPlaybackStallWatchdog();
+            }
           }
         }
         return;
@@ -6497,17 +7140,48 @@ function attachMediaSource(info, startAtSeconds, autoPlay) {
     });
   } else {
     // Enable CORS on Jellyfin Direct Play so Ambilight can inspect baked-in letterbox bars;
-    // if a reverse proxy strips ACAO headers, automatically fall back to non-CORS playback.
+    // if a reverse proxy strips ACAO headers, retry without CORS; if Direct Play still cannot
+    // decode (e.g. exotic MKV/codec edge case), seamlessly fall back to HLS Direct Stream.
     let retriedWithoutCors = false;
-    const onDirectCorsFallback = () => {
-      if (ac.signal.aborted || retriedWithoutCors || !videoEl.crossOrigin || videoEl.readyState > 0) return;
-      retriedWithoutCors = true;
-      videoEl.removeAttribute("crossorigin");
-      videoEl.src = info.streamUrl;
-      videoEl.load();
+    let fellBackToHls = false;
+    const onDirectError = () => {
+      if (ac.signal.aborted) return;
+      if (!retriedWithoutCors && videoEl.crossOrigin && videoEl.readyState === 0) {
+        retriedWithoutCors = true;
+        videoEl.removeAttribute("crossorigin");
+        videoEl.src = info.streamUrl;
+        videoEl.load();
+        return;
+      }
+      if (!fellBackToHls && info.hlsUrl && window.Hls?.isSupported() && videoEl.readyState < 2) {
+        fellBackToHls = true;
+        hitchDebug.logEvent(
+          "direct_play_fallback_hls",
+          `Direct Play failed (err=${videoEl.error?.code ?? "?"}), switching seamlessly to HLS`,
+          hitchDebug.snapshotContext(),
+          true
+        );
+        const fallbackInfo = {
+          ...info,
+          streamUrl: info.hlsUrl,
+          isHls: true,
+          playMethod: "DirectStream",
+          playModeLabel: "Direct Stream · HLS Fallback",
+        };
+        state.nowPlaying = fallbackInfo;
+        const multiSrv = getEnabledJellyfinServers().length >= 2;
+        document.getElementById("playerSubtitle").textContent = [
+          fallbackInfo.subtitle,
+          fallbackInfo.playModeLabel,
+          multiSrv ? fallbackInfo.serverName : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        attachMediaSource(fallbackInfo, startAtSeconds, autoPlay);
+      }
     };
     videoEl.crossOrigin = "anonymous";
-    videoEl.addEventListener("error", onDirectCorsFallback, { once: true, signal: ac.signal });
+    videoEl.addEventListener("error", onDirectError, { signal: ac.signal });
     videoEl.src = info.streamUrl;
     videoEl.addEventListener("loadedmetadata", onReady, { once: true, signal: ac.signal });
   }
@@ -6528,13 +7202,15 @@ async function reloadCurrentStream(seekSeconds, shouldPlay) {
   updatePlayPauseUI();
 
   try {
+    const caps = await probeClientMediaCapabilities();
     const info = await invoke("jellyfin_playback_info", {
       itemId,
       serverId: np.serverId || null,
-      maxBitrateBps: tier.bps,
+      maxBitrateBps: getEffectiveMaxBitrateBps(np.serverId, tier),
       audioStreamIndex: state.selectedAudioIndex,
       burnSubtitleIndex: state.burnedSubtitleIndex,
       forceTranscode: tier.forceTranscode,
+      clientCaps: caps,
     });
     if (gen !== state.streamReloadGen) {
       if (info?.playSessionId) {
@@ -6740,7 +7416,9 @@ async function mountNative1080pTrailerStream(stream, { title, subtitle, gen }) {
   updateFinishTimeUI();
   playerEmpty.hidden = true;
   playerStage.classList.add("has-media");
-  revealPlayerControls();
+  if (!cinemaCurtainActive && !state.preshow.active) {
+    revealPlayerControls();
+  }
 
   state.companionAudioActive = Boolean(stream.audioUrl);
   videoEl.removeAttribute("crossorigin");
@@ -6952,11 +7630,20 @@ async function transitionFromPreshowToFeature() {
   const featureMeta = state.preshow.featureMeta || {
     title: state.preshow.featureTitle,
   };
+  const useFade = shouldUseCinemaFade(true);
+  let curtainGen = cinemaCurtainGen;
+  if (useFade) {
+    // Smoothly fade the last trailer to black before cutting or showing the bumper
+    curtainGen = await fadeCinemaCurtainToBlack(false);
+  }
   stopCinemaPreShow(true);
   videoEl.pause();
   videoEl.removeAttribute("src");
   videoEl.load();
-  if (!targetId) return;
+  if (!targetId) {
+    clearCinemaCurtain();
+    return;
+  }
 
   // Ensure the right-hand Inspector card immediately displays the feature movie card too!
   if (!state.selectedItem || state.selectedItem.isPreshowPreview) {
@@ -6975,7 +7662,34 @@ async function transitionFromPreshowToFeature() {
     });
   }
 
-  if (state.config?.ui?.featureBumper !== false) {
+  const runBumper = state.config?.ui?.featureBumper !== false;
+  if (runBumper && useFade) {
+    // Overlap loading & buffering the feature movie IN PARALLEL behind the Feature Presentation bumper,
+    // holding the black curtain so zero movie artwork flashes before frame 1 fades in!
+    const bumperDone = runFeaturePresentationBumper(featureMeta);
+    const loadDone = playJellyfinItem(targetId, {
+      skipPreShow: true,
+      forceFromStart,
+      serverId: serverId || undefined,
+      explicitServerId: Boolean(serverId),
+      cinemaFadeFromBlack: true,
+      deferPlayUntilBumper: true,
+      curtainGen,
+    });
+    await Promise.allSettled([bumperDone, loadDone]);
+    if (state.nowPlaying && !state.nowPlaying.isTrailer) {
+      videoEl
+        .play()
+        .then(() => updatePlayPauseUI())
+        .catch(() => updatePlayPauseUI());
+      revealCinemaCurtainWhenReady(curtainGen, 5000);
+    } else {
+      clearCinemaCurtain();
+    }
+    return;
+  }
+
+  if (runBumper) {
     await runFeaturePresentationBumper(featureMeta);
   }
   await playJellyfinItem(targetId, {
@@ -6983,6 +7697,8 @@ async function transitionFromPreshowToFeature() {
     forceFromStart,
     serverId: serverId || undefined,
     explicitServerId: Boolean(serverId),
+    cinemaFadeFromBlack: useFade,
+    curtainGen,
   });
 }
 
@@ -7037,6 +7753,10 @@ async function loadCurrentPreshowTrailer() {
     isPreshowPreview: true,
   });
 
+  // Keep the stage black while swapping trailers when cinema fades are active
+  const useFade = shouldUseCinemaFade(true);
+  const curtainGen = useFade ? await fadeCinemaCurtainToBlack(true) : cinemaCurtainGen;
+
   // Only show loading curtain if this trailer wasn't pre-resolved yet
   const alreadyCached = trailerStreamCache.has(current.youtubeKey);
   if (!alreadyCached) {
@@ -7067,6 +7787,9 @@ async function loadCurrentPreshowTrailer() {
       subtitle: subPrefix,
       gen,
     });
+    if (useFade) {
+      revealCinemaCurtainWhenReady(curtainGen, 3500);
+    }
 
     // Immediately kick off background 1080p preloading of the NEXT trailer!
     preloadUpcomingPreshowTrailers();
@@ -7104,6 +7827,10 @@ async function advancePreshowTrailer(markCurrentFailed = false) {
       await showPreshowTriviaSlide(fact, `FEATURE TRIVIA · ${ps.featureTitle.toUpperCase()}`);
       if (!ps.active) return;
     }
+  }
+  if (shouldUseCinemaFade(true) && !markCurrentFailed) {
+    await fadeCinemaCurtainToBlack(false);
+    if (!ps.active) return;
   }
   ps.index++;
   loadCurrentPreshowTrailer();
@@ -7365,13 +8092,15 @@ async function playJellyfinItem(itemId, metaHint = null) {
     document.getElementById("btnCcMenu").classList.remove("has-cc-on");
 
     const tier = QUALITY_TIERS.find((t) => t.id === state.qualityId) || QUALITY_TIERS[0];
+    const caps = await probeClientMediaCapabilities();
     const info = await invoke("jellyfin_playback_info", {
       itemId: activeItemId,
       serverId: resolvedServerId,
-      maxBitrateBps: tier.bps,
+      maxBitrateBps: getEffectiveMaxBitrateBps(resolvedServerId, tier),
       audioStreamIndex: null,
       burnSubtitleIndex: null,
       forceTranscode: tier.forceTranscode,
+      clientCaps: caps,
     });
 
     state.nowPlaying = info;
@@ -7455,14 +8184,29 @@ async function playJellyfinItem(itemId, metaHint = null) {
         ? (info.subtitleTracks || []).find((t) => t.index === info.selectedSubtitleIndex)
         : null;
 
+    const useFade = shouldUseCinemaFade(Boolean(metaHint?.cinemaFadeFromBlack));
+    const deferPlay = Boolean(metaHint?.deferPlayUntilBumper);
+    let curtainGen = metaHint?.curtainGen;
+    if (useFade) {
+      if (curtainGen === undefined) {
+        curtainGen = await fadeCinemaCurtainToBlack(true);
+      }
+    } else {
+      clearCinemaCurtain();
+    }
+
     if (autoSubTrack && !autoSubTrack.isText) {
       // Auto-selected bitmap/burn-in subtitle: preserve startAt & autoPlay directly without spinning up a wasted first stream
-      applySubtitleTrack(info.selectedSubtitleIndex, { seekSeconds: startAt, shouldPlay: true }).catch(() => {});
+      applySubtitleTrack(info.selectedSubtitleIndex, { seekSeconds: startAt, shouldPlay: !deferPlay }).catch(() => {});
     } else {
-      attachMediaSource(info, startAt, true);
+      attachMediaSource(info, startAt, !deferPlay, { suppressPoster: useFade });
       if (autoSubTrack) {
-        applySubtitleTrack(info.selectedSubtitleIndex, { seekSeconds: startAt, shouldPlay: true }).catch(() => {});
+        applySubtitleTrack(info.selectedSubtitleIndex, { seekSeconds: startAt, shouldPlay: !deferPlay }).catch(() => {});
       }
+    }
+
+    if (useFade && !deferPlay) {
+      revealCinemaCurtainWhenReady(curtainGen, 4500);
     }
 
     if (state.windowMode === "full") {
@@ -7805,6 +8549,16 @@ function hydrateSettingsForm(cfg) {
     clearAmbilightCanvases();
   } else if (ambiMode === "basic") {
     setVideoAmbilightClip("");
+  }
+
+  const segTrans = document.getElementById("segPlaybackTransitions");
+  const transMode = getPlaybackTransitionMode(cfg.ui);
+  if (segTrans) {
+    for (const btn of segTrans.querySelectorAll("[data-trans-mode]")) {
+      const active = btn.dataset.transMode === transMode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    }
   }
 
   const swSkip = document.getElementById("swSkipIntroUpNext");
@@ -8694,6 +9448,7 @@ async function boot() {
   // Cinema Player Controls
   const togglePlay = () => {
     if (!state.nowPlaying) return;
+    clearHlsRebufferCushion();
     if (videoEl.paused || videoEl.ended) {
       videoEl
         .play()
@@ -9166,6 +9921,14 @@ async function boot() {
   // Comprehensive video playback + companion 1080p trailer audio sync listeners
   for (const evName of ["play", "playing", "pause", "waiting", "stalled", "seeking", "seeked", "ended", "error", "loadeddata"]) {
     videoEl.addEventListener(evName, () => {
+      if (evName === "waiting" || evName === "stalled" || evName === "error" || evName === "seeking") {
+        hitchDebug.logEvent(
+          `video_${evName}`,
+          `videoEl ${evName}${evName === "error" && videoEl.error ? ` (code ${videoEl.error.code})` : ""}`,
+          hitchDebug.snapshotContext(),
+          evName === "waiting" || evName === "stalled" || evName === "error"
+        );
+      }
       updatePlayPauseUI();
 
       if (evName === "waiting" || evName === "stalled") {
@@ -9198,7 +9961,9 @@ async function boot() {
       }
 
       if (evName === "play" || evName === "playing") {
-        revealPlayerControls();
+        if (!cinemaCurtainActive && !state.preshow.active) {
+          revealPlayerControls();
+        }
         reportProgress("progress", evName === "play");
       } else if (evName === "pause") {
         reportProgress("progress", true);
@@ -9410,8 +10175,25 @@ async function boot() {
           syncCurrentFormIntoSettingsServer();
           renderSettingsServerDropdown();
         }
-        document.getElementById("jellyfinStatusDesc").textContent = `${st.serverName} v${st.version}`;
+        document.getElementById("jellyfinStatusDesc").textContent = `${st.serverName} v${st.version} · testing speed…`;
         showToast(`Jellyfin OK: ${st.serverName}`, "ok");
+        if (state.selectedSettingsServerId) {
+          invoke("jellyfin_speed_test", { serverId: state.selectedSettingsServerId })
+            .then((sp) => {
+              if (sp && sp.ok && sp.mbps > 0) {
+                const entry = { ...sp, testedAt: Date.now() };
+                serverSpeedCache.set(sp.serverId, entry);
+                hitchDebug.setServerSpeed(sp.serverId, entry);
+                document.getElementById("jellyfinStatusDesc").textContent =
+                  `${st.serverName} v${st.version} · ⚡ ${sp.mbps >= 100 ? Math.round(sp.mbps) : sp.mbps.toFixed(1)} Mbps (${sp.latencyMs}ms)`;
+              } else {
+                document.getElementById("jellyfinStatusDesc").textContent = `${st.serverName} v${st.version}`;
+              }
+            })
+            .catch(() => {
+              document.getElementById("jellyfinStatusDesc").textContent = `${st.serverName} v${st.version}`;
+            });
+        }
       },
       { pendingLabel: "Testing…", okLabel: "Online ✓" }
     );
@@ -9675,6 +10457,25 @@ async function boot() {
     });
   }
 
+  const segTrans = document.getElementById("segPlaybackTransitions");
+  if (segTrans) {
+    segTrans.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-trans-mode]");
+      if (!btn) return;
+      const mode = btn.dataset.transMode;
+      if (mode !== "smart" && mode !== "fade" && mode !== "artwork") return;
+      for (const b of segTrans.querySelectorAll("[data-trans-mode]")) {
+        const active = b.dataset.transMode === mode;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-checked", String(active));
+      }
+      if (state.config) {
+        state.config.ui.playbackTransitionMode = mode;
+        invoke("update_ui_prefs", { prefs: state.config.ui }).catch(() => {});
+      }
+    });
+  }
+
   document.getElementById("swSkipIntroUpNext").addEventListener("click", (e) => {
     const sw = e.currentTarget;
     const on = sw.classList.toggle("on");
@@ -9821,6 +10622,41 @@ async function boot() {
       shell.classList.toggle("is-snapped", !!p.snapped);
     });
   }
+
+  // Initialize Stats for Nerds & Hitch Diagnostics (disabled by default; F9 / Ctrl+Shift+D or Player Gear Menu)
+  hitchDebug.init({
+    getContext: () => ({
+      activeView: state.activeView,
+      windowMode: state.windowMode,
+      ambilightMode: getAmbilightMode(),
+      hasMedia: Boolean(state.nowPlaying || state.preshow.active || state.singleTrailerActive),
+      isHls: Boolean(state.hls),
+      isScrubbing: state.isScrubbing,
+      videoEl,
+    }),
+    showToast,
+  });
+
+  // Keep full-bleed Detail canvas backdrop scrolling smoothly with #mainWorkspace
+  const mainWs = document.getElementById("mainWorkspace");
+  const detailBg = document.getElementById("detailCanvasBackdrop");
+  if (mainWs && detailBg) {
+    let bgScrollRaf = 0;
+    mainWs.addEventListener(
+      "scroll",
+      () => {
+        if (state.activeView !== "detail" || detailBg.hidden || bgScrollRaf) return;
+        bgScrollRaf = requestAnimationFrame(() => {
+          bgScrollRaf = 0;
+          detailBg.style.transform = `translate3d(0, ${-mainWs.scrollTop}px, 0)`;
+        });
+      },
+      { passive: true }
+    );
+  }
+
+  // Probe GPU/WebView2 hardware decode capabilities immediately on startup
+  probeClientMediaCapabilities().catch(() => {});
 
   // Hydrate persisted config & auto-connect servers
   try {

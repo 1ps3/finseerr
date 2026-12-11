@@ -105,8 +105,11 @@ html.is-snapped body {
 /* Contextual Left Sidebar — hidden on browse views (topbar-only nav); shown ONLY on Settings */
 .fs-settings-sidebar {
   display: none;
-  width: 272px;
-  padding: 12px 6px 14px 4px;
+  flex: 0 0 280px;
+  width: 280px;
+  min-width: 280px;
+  max-width: 280px;
+  padding: 12px 12px 14px 6px;
 }
 
 .hi-shell[data-active-view="settings"] .fs-settings-sidebar {
@@ -153,6 +156,8 @@ html.is-snapped body {
 }
 
 .hi-canvas-scroll {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -161,6 +166,98 @@ html.is-snapped body {
   overscroll-behavior: contain;
   /* Account for the 12px custom .hi-scroll scrollbar gutter so left & right spacing are pixel-even (28px each) */
   padding: 24px calc(28px - 12px) 34px 28px;
+}
+
+/* Full-bleed Detail backdrop mounted directly on #mainCanvasFrame so it reaches
+   all 4 top/side edges AND flows seamlessly behind the transparent scrollbar! */
+.fs-detail-canvas-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 460px;
+  z-index: 0;
+  background-size: cover;
+  background-position: center 20%;
+  background-repeat: no-repeat;
+  opacity: 0.44;
+  filter: saturate(1.12);
+  pointer-events: none;
+  will-change: transform;
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.94) 44%,
+    rgba(0, 0, 0, 0.42) 74%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.94) 44%,
+    rgba(0, 0, 0, 0.42) 74%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+.fs-detail-canvas-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--hi-canvas-bg) 88%, transparent) 0%,
+      color-mix(in srgb, var(--hi-canvas-bg) 60%, transparent) 48%,
+      color-mix(in srgb, var(--hi-canvas-bg) 16%, transparent) 100%
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--hi-canvas-bg) 24%, transparent) 0%,
+      transparent 30%,
+      color-mix(in srgb, var(--hi-canvas-bg) 72%, transparent) 84%,
+      var(--hi-canvas-bg) 100%
+    );
+  background-repeat: no-repeat;
+}
+
+:root[data-light-ui="true"] .fs-detail-canvas-backdrop {
+  opacity: 0.28;
+}
+
+.hi-shell:not([data-active-view="detail"]) .fs-detail-canvas-backdrop {
+  display: none;
+}
+
+.hi-shell[data-active-view="detail"] .hi-canvas-scroll {
+  padding: 0 0 34px 0;
+}
+
+.fs-view-pane[data-pane="detail"] {
+  gap: 0;
+}
+
+.fs-view-pane[data-pane="detail"] > .fs-view-head {
+  position: relative;
+  z-index: 3;
+  padding: 18px calc(28px - 12px) 0 28px;
+  align-items: center;
+}
+
+.fs-view-pane[data-pane="detail"] #detailHeaderTitle {
+  display: none;
+}
+
+.fs-view-pane[data-pane="detail"] #btnDetailBack {
+  background: color-mix(in srgb, var(--hi-canvas-bg) 56%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent);
+}
+
+.fs-view-pane[data-pane="detail"] #detailHeaderSubtag {
+  font-size: 11.5px;
+  color: var(--text-secondary);
 }
 
 /* Hide Inspector on Settings & Player */
@@ -187,20 +284,25 @@ html.is-snapped body {
   flex-direction: column;
 }
 
-/* Left Floating Inspector Rail (unified borderless shell aesthetic with Settings sidebar) */
+/* Left Floating Inspector Rail (unified borderless shell aesthetic with Settings sidebar)
+   Fixed width + permanently reserved scrollbar gutter so content NEVER jumps when scrolling starts/stops */
 .hi-inspector {
-  width: 272px;
-  padding: 6px 6px 14px 4px;
+  flex: 0 0 280px;
+  width: 280px;
+  min-width: 280px;
+  max-width: 280px;
+  padding: 6px 0 14px 6px;
   gap: 0;
-  overflow-y: auto;
+  overflow-y: scroll;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
   background: transparent;
   border: none;
 }
 
 .fs-inspector-card {
   position: relative;
-  padding: 12px 10px 14px;
+  padding: 12px 10px 14px 12px;
   flex-shrink: 0;
   background: transparent;
   border: none;
@@ -231,21 +333,9 @@ html.is-snapped body {
   pointer-events: none;
 }
 
-/* Soft borderless ambient poster tint behind Active Focus */
+/* Active Focus stays cleanly transparent — ambient glow lives solely behind the poster */
 #dockInspectorSection.fs-inspector-focus {
-  --card-glow: var(--accent);
-  background: radial-gradient(
-    125% 100% at 0% 0%,
-    color-mix(in srgb, var(--card-glow) 15%, transparent) 0%,
-    color-mix(in srgb, var(--card-glow) 5%, transparent) 46%,
-    transparent 78%
-  );
-}
-
-:root:not([data-theme="liquidglass"]) #dockInspectorSection {
-  transition:
-    --card-glow 420ms cubic-bezier(0.22, 1, 0.36, 1),
-    background 320ms ease;
+  background: transparent;
 }
 
 .fs-inspector-head {
@@ -468,6 +558,26 @@ html.is-snapped body {
   color: #f4f4f5;
   border-color: rgba(255, 255, 255, 0.14);
   font-size: 10.5px;
+}
+
+.fs-badge.is-icon-only {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  line-height: 0;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  pointer-events: auto;
+}
+
+.fs-badge.is-icon-only .ph-ico {
+  display: block;
+  width: 14px;
+  height: 14px;
+  vertical-align: 0;
+  shape-rendering: geometricPrecision;
 }
 
 /* ============================================================================
@@ -953,11 +1063,11 @@ html.is-snapped body {
    5. Right-Hand Inspector Content & Queue Lists
    ============================================================================ */
 #inspectorBody {
-  height: 158px;
+  min-height: 158px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .fs-inspector-hero {
@@ -966,10 +1076,11 @@ html.is-snapped body {
   align-items: flex-start;
   min-height: 0;
   flex: 1;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .fs-inspector-poster {
+  position: relative;
   width: 68px;
   height: 102px;
   border-radius: 7px;
@@ -977,6 +1088,7 @@ html.is-snapped body {
   background: var(--bg-inset);
   border: 1px solid var(--border);
   flex-shrink: 0;
+  transition: box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .fs-inspector-poster img {
@@ -1118,57 +1230,39 @@ html.is-snapped body {
 .fs-detail-wrap {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 24px;
   padding-bottom: 12px;
 }
 
 .fs-detail-hero {
   position: relative;
-  border-radius: 13px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  background-color: #0b0d12;
-  min-height: 236px;
-}
-
-.fs-detail-backdrop {
-  position: absolute;
-  inset: -1px;
-  background-size: cover;
-  background-position: center 22%;
-  background-repeat: no-repeat;
-  opacity: 0.36;
-  filter: saturate(1.1);
-}
-
-.fs-detail-backdrop::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  background-image:
-    linear-gradient(90deg, rgba(10, 12, 16, 0.94) 0%, rgba(10, 12, 16, 0.76) 52%, rgba(10, 12, 16, 0.55) 100%),
-    linear-gradient(180deg, rgba(10, 12, 16, 0.15) 0%, rgba(10, 12, 16, 0.95) 100%);
-  background-repeat: no-repeat;
+  border-radius: 0;
+  overflow: visible;
+  border: none;
+  background: transparent;
+  margin-top: 0;
+  padding-top: 4px;
+  min-height: 220px;
 }
 
 .fs-detail-hero-inner {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: grid;
-  grid-template-columns: 152px minmax(0, 1fr);
-  gap: 20px;
-  padding: 20px;
+  grid-template-columns: 156px minmax(0, 1fr);
+  gap: 22px;
+  padding: 14px calc(28px - 12px) 22px 28px;
   align-items: start;
 }
 
 .fs-detail-poster {
-  width: 152px;
+  width: 156px;
   aspect-ratio: 2 / 3;
   border-radius: 10px;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+  background: var(--bg-inset);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 85%, transparent);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.52);
 }
 
 .fs-detail-poster img {
@@ -1187,11 +1281,11 @@ html.is-snapped body {
 
 .fs-detail-title {
   font-family: var(--font-display);
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 600;
   letter-spacing: -0.025em;
-  color: #ffffff;
-  line-height: 1.16;
+  color: var(--text-primary);
+  line-height: 1.15;
   margin: 0;
 }
 
@@ -1199,7 +1293,7 @@ html.is-snapped body {
   font-family: var(--font-ui);
   font-size: 13px;
   font-style: italic;
-  color: rgba(255, 255, 255, 0.74);
+  color: var(--text-secondary);
 }
 
 .fs-detail-facts {
@@ -1218,9 +1312,9 @@ html.is-snapped body {
 .fs-genre-chip {
   padding: 2px 9px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.9);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent);
+  background: color-mix(in srgb, var(--hi-canvas-bg) 45%, var(--bg-card));
+  color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 11px;
   font-weight: 500;
@@ -1230,14 +1324,14 @@ html.is-snapped body {
   font-family: var(--font-ui);
   font-size: 13px;
   line-height: 1.6;
-  color: rgba(255, 255, 255, 0.88);
+  color: color-mix(in srgb, var(--text-primary) 88%, var(--text-secondary));
   max-width: 78ch;
 }
 
 .fs-detail-credits-line {
   font-family: var(--font-ui);
   font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.68);
+  color: var(--text-secondary);
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
@@ -1250,24 +1344,13 @@ html.is-snapped body {
   margin-top: 4px;
 }
 
-/* Keep buttons inside the dark cinema detail hero legible even when a light UI theme is active */
-:root[data-light-ui="true"] .fs-detail-hero .ui-btn:not(.is-accent):not(.is-danger-solid) {
-  background: rgba(255, 255, 255, 0.12);
-  color: #f5f5f7;
-}
-:root[data-light-ui="true"] .fs-detail-hero .ui-btn:not(.is-accent):not(.is-danger-solid):hover {
-  background: rgba(255, 255, 255, 0.2);
-  color: #ffffff;
-}
-:root[data-light-ui="true"] .fs-detail-hero .ui-btn.is-accent {
-  background: #ffffff;
-  color: #111113;
-}
-
 .fs-detail-section {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding: 0 calc(28px - 12px) 0 28px;
 }
 
 .fs-detail-sec-head {
@@ -2236,10 +2319,30 @@ html.is-compact-mode body {
   margin-top: 6px;
 }
 
+/* Smooth Cinema Fade-to-Black Transition Curtain (sits above <video>, below Bumper & Controls) */
+.fs-cinema-curtain {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  background: #000000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity;
+}
+
+.fs-cinema-curtain.is-black {
+  opacity: 1;
+}
+
+.fs-cinema-curtain.is-instant {
+  transition: none !important;
+}
+
 .fs-preshow-loading {
   position: absolute;
   inset: 0;
-  z-index: 7;
+  z-index: 16;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3394,13 +3497,7 @@ html.is-compact-mode body {
   color: var(--text-muted);
 }
 
-@media (max-width: 1120px) {
-  .hi-sidebar,
-  .fs-settings-sidebar,
-  .hi-inspector {
-    width: 254px;
-  }
-}
+/* Keep left rails fixed at 280px across all window widths so switching views never shifts the canvas */
 
 
 /* ============================================================================
@@ -4325,39 +4422,204 @@ html.is-compact-mode body {
   max-width: 205px;
 }
 
-/* Detail page server pills (only shown on Detail view, keeping poster cards clean) */
-.fs-detail-servers-row {
+/* Detail page rich Server Source Selector Dropdown (scalable for 1 to 20+ servers) */
+.fs-detail-source-wrap {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.fs-detail-source-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 280px;
+  max-width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border-strong) 85%, transparent);
+  background: color-mix(in srgb, var(--hi-canvas-bg) 62%, var(--bg-card));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: default;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.fs-detail-source-trigger.is-selectable {
+  cursor: pointer;
+}
+
+.fs-detail-source-trigger.is-selectable:hover,
+.fs-detail-source-trigger.is-open {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--border-strong));
+  background: color-mix(in srgb, var(--bg-hover) 72%, var(--bg-card));
+}
+
+.fs-detail-source-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fs-detail-source-top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 8px;
 }
 
-.fs-detail-server-pill {
+.fs-detail-source-kicker {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.fs-detail-source-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.fs-detail-source-main .fs-server-picker-spec {
+  margin-top: 0;
+  color: color-mix(in srgb, var(--accent) 75%, var(--text-primary));
+}
+
+.fs-detail-source-main .fs-server-picker-spec.is-loading {
+  color: var(--text-muted);
+}
+
+.fs-detail-source-right {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--hi-well-bg);
+  gap: 6px;
+  flex-shrink: 0;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+
+.fs-detail-source-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
   color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
+  white-space: nowrap;
+}
+
+.fs-detail-source-chev {
+  color: var(--text-secondary);
+  transition: transform 160ms ease;
+}
+
+.fs-detail-source-trigger.is-open .fs-detail-source-chev {
+  transform: rotate(180deg);
+}
+
+/* Portaled scrollable dropdown menu (never clipped by hero card or scroll container) */
+.fs-detail-source-menu {
+  position: fixed;
+  z-index: 9600;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-card) 94%, #08090c);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  padding: 5px;
+  overflow: hidden;
+}
+
+.fs-detail-source-list {
+  max-height: 276px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fs-detail-source-opt {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  transition: background-color 130ms ease, border-color 130ms ease;
 }
 
-.fs-detail-server-pill:hover {
-  border-color: var(--accent);
+.fs-detail-source-opt:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.fs-detail-source-opt.is-selected {
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg-card));
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.fs-detail-source-opt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fs-detail-source-opt-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.fs-detail-source-opt-name {
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
-.fs-detail-server-pill.active {
-  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg-card));
-  color: var(--text-primary);
+.fs-detail-source-resume {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--glow-cyan, #38bdf8) 18%, transparent);
+  color: var(--glow-cyan, #38bdf8);
+}
+
+.fs-detail-source-opt-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fs-detail-source-opt-sub .fs-server-picker-spec {
+  margin-top: 0;
+}
+
+.fs-detail-source-opt-check {
+  width: 16px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  flex-shrink: 0;
 }
 
 /* Choose Server Modal */
@@ -4566,6 +4828,46 @@ html.is-compact-mode body {
 .fs-server-picker-spec.is-loading {
   color: var(--text-muted);
   font-weight: 500;
+}
+
+.fs-server-picker-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 3px;
+}
+
+.fs-server-picker-meta-row .fs-server-picker-spec {
+  margin-top: 0;
+}
+
+.fs-server-picker-speed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+}
+
+.fs-server-picker-speed.is-fast {
+  background: rgba(52, 211, 153, 0.14);
+  color: #6ee7b7;
+}
+
+.fs-server-picker-speed.is-tight {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+}
+
+.fs-server-picker-speed.is-slow {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
 }
 
 /* Settings Keyboard Shortcuts Table */
