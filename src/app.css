@@ -275,6 +275,7 @@ html.is-snapped body {
 .hi-shell[data-active-view="player"] #mainWorkspace.hi-canvas-scroll {
   padding: 0;
   overflow: visible;
+  scrollbar-gutter: auto;
   background: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -2194,6 +2195,7 @@ html.is-compact-mode body {
   border: 0 !important;
   box-shadow: none !important;
   overflow: hidden !important;
+  scrollbar-gutter: auto !important;
   height: 100%;
   border-radius: var(--compact-radius) !important;
   -webkit-mask-image: none !important;
