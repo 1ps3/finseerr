@@ -12,12 +12,14 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "FinSeerr",
         "width": 1320,
         "height": 820,
         "minWidth": 1024,
         "minHeight": 640,
         "decorations": false,
+        "hiddenTitle": true,
         "transparent": true,
         "shadow": true,
         "resizable": true,

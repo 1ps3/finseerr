@@ -1270,7 +1270,31 @@ pub fn run() {
 
             win_audio_session::start_volume_mixer_branding();
 
-            if let Some(main_win) = app.get_webview_window("main") {
+            let main_win_opt = if let Some(existing) = app.get_webview_window("main") {
+                Some(existing)
+            } else if let Some(win_cfg) = app.config().app.windows.first().cloned() {
+                #[allow(unused_mut)]
+                let mut win_cfg = win_cfg;
+                #[cfg(target_os = "macos")]
+                {
+                    win_cfg.decorations = true;
+                    win_cfg.title_bar_style = tauri::TitleBarStyle::Overlay;
+                    win_cfg.hidden_title = true;
+                }
+                #[allow(unused_mut)]
+                let mut win_builder =
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?;
+                #[cfg(target_os = "macos")]
+                {
+                    win_builder =
+                        win_builder.traffic_light_position(tauri::LogicalPosition::new(16.0, 23.0));
+                }
+                Some(win_builder.build()?)
+            } else {
+                None
+            };
+
+            if let Some(main_win) = main_win_opt {
                 sync_native_window_mode(&main_win, true);
                 let _ = main_win.set_always_on_top(initial_pin);
 

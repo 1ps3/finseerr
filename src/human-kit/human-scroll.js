@@ -154,7 +154,6 @@ export function attachCardTilt(card, maxDeg = 4.5) {
   card.addEventListener(
     "pointerenter",
     () => {
-      if (document.documentElement.dataset.theme === "liquidglass") return;
       cachedRect = card.getBoundingClientRect();
     },
     { passive: true }
@@ -163,7 +162,6 @@ export function attachCardTilt(card, maxDeg = 4.5) {
   card.addEventListener(
     "pointermove",
     (e) => {
-      if (document.documentElement.dataset.theme === "liquidglass") return;
       lastClientX = e.clientX;
       lastClientY = e.clientY;
       if (moveRaf) return;
@@ -185,12 +183,10 @@ export function attachCardTilt(card, maxDeg = 4.5) {
   );
 
   card.addEventListener("pointerdown", () => {
-    if (document.documentElement.dataset.theme === "liquidglass") return;
     pressed = true;
     applyTransform(true);
   });
   card.addEventListener("pointerup", () => {
-    if (document.documentElement.dataset.theme === "liquidglass") return;
     pressed = false;
     applyTransform(true);
   });

@@ -13,6 +13,9 @@ void macos_set_compact_window_style(void *ns_window_ptr, int is_compact) {
     if (!ns_window_ptr) return;
     NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
     dispatch_async(dispatch_get_main_queue(), ^{
+        [win setTitleVisibility:NSWindowTitleHidden];
+        [win setTitlebarAppearsTransparent:YES];
+
         NSButton *closeBtn = [win standardWindowButton:NSWindowCloseButton];
         NSButton *minBtn   = [win standardWindowButton:NSWindowMiniaturizeButton];
         NSButton *zoomBtn  = [win standardWindowButton:NSWindowZoomButton];
@@ -29,6 +32,7 @@ void macos_set_compact_window_style(void *ns_window_ptr, int is_compact) {
             [win setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
             [win setResizeIncrements:NSMakeSize(1.0, 1.0)];
         }
+        [win invalidateShadow];
     });
 }
 

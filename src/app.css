@@ -44,6 +44,10 @@ html.is-snapped body {
   padding-left: 78px;
 }
 
+:root[data-platform="macos"] .mac-hide {
+  display: none !important;
+}
+
 .fs-topbar-brand {
   display: flex;
   align-items: center;
@@ -742,7 +746,7 @@ html.is-snapped body {
   );
 }
 
-:root:not([data-theme="liquidglass"]) .fs-media-card:hover {
+.fs-media-card:hover {
   border-color: color-mix(in srgb, var(--poster-glow) 54%, var(--border-strong));
   background-image: radial-gradient(
     105% 78px at 50% 100%,
@@ -755,7 +759,7 @@ html.is-snapped body {
   z-index: 2;
 }
 
-:root[data-light-ui="true"]:not([data-theme="liquidglass"]) .fs-media-card:hover {
+:root[data-light-ui="true"] .fs-media-card:hover {
   background-image: radial-gradient(
     105% 70px at 50% 100%,
     color-mix(in srgb, var(--poster-glow) 17%, transparent) 0%,
@@ -764,10 +768,6 @@ html.is-snapped body {
   box-shadow:
     0 10px 22px rgba(24, 24, 27, 0.1),
     0 0 18px color-mix(in srgb, var(--poster-glow) 16%, transparent);
-}
-
-:root[data-theme="liquidglass"] .fs-media-card::before {
-  display: none;
 }
 
 .fs-media-card.is-selected {
@@ -797,7 +797,7 @@ html.is-snapped body {
   transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-:root:not([data-theme="liquidglass"]) .fs-media-card:hover .fs-poster-art {
+.fs-media-card:hover .fs-poster-art {
   transform: scale(1.055);
 }
 
